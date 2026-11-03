@@ -12,12 +12,294 @@ library(knitr)
 library(glue)
 library(sqlife)
 library(dplyr)
+library(tidyr)
 library(htmltools)
 library(ggplot2)
 library(lubridate)
 pkgload::load_all(here::here(), quiet = TRUE)
 
 rubric_id <- 5
+```
+
+```{r}
+#| include: false
+# Shared settings and helpers used throughout the report
+
+# Start of the core faculty program
+core_start <- as.Date("2025-01-01")
+
+# Fixed categorical palette, assigned to the values of `x` in order (max 8)
+palette_colors <- function(x) {
+  setNames(
+    c(
+      "#2a78d6", "#eb6834", "#1baf7a", "#eda100",
+      "#e87ba4", "#008300", "#6250d6", "#e34948"
+    )[seq_along(x)],
+    x
+  )
+}
+
+plot_theme <- theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_line(colour = "grey90", linewidth = 0.3),
+    axis.text = element_text(colour = "grey35"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "top",
+    legend.justification = "left",
+    plot.title.position = "plot"
+  )
+
+# Stack multiple legends and shrink their text so long names aren't cropped
+legend_stack <- theme(
+  legend.box = "vertical",
+  legend.box.just = "left",
+  legend.text = element_text(size = rel(0.8))
+)
+
+# Charts with a numeric x-axis: horizontal labels and vertical gridlines
+numeric_x <- theme(
+  axis.text.x = element_text(angle = 0, hjust = 0.5),
+  panel.grid.major.x = element_line(colour = "grey90", linewidth = 0.3)
+)
+
+# Start of the core faculty program, marked on the line charts
+core_start_line <- list(
+  geom_vline(
+    xintercept = core_start,
+    linetype = "dashed",
+    linewidth = 0.4,
+    colour = "grey50"
+  ),
+  annotate(
+    "text",
+    x = core_start,
+    y = Inf,
+    label = "Core faculty program starts",
+    hjust = -0.05,
+    vjust = 1,
+    size = 3.2,
+    colour = "grey35"
+  )
+)
+
+# Monthly x-axis shared by all charts over time (`month_range` comes from the
+# data)
+scale_x_month <- function() {
+  scale_x_date(
+    date_breaks = "1 month",
+    date_labels = "%b %Y",
+    limits = month_range,
+    expand = c(0, 0)
+  )
+}
+
+# Total above each stacked bar
+bar_totals <- function(data) {
+  geom_text(
+    data = data,
+    aes(label = n),
+    vjust = -0.4,
+    size = 3.5,
+    colour = "grey20"
+  )
+}
+
+# Number of reviews behind each monthly mean, next to its point
+point_counts <- function() {
+  geom_text(
+    aes(label = n),
+    hjust = -0.6, vjust = -0.4, size = 3, show.legend = FALSE
+  )
+}
+
+# Before / after the program start, by (rotation) month
+period_factor <- function(month) {
+  factor(
+    if_else(month < core_start, "Before", "After"),
+    levels = c("Before", "After")
+  )
+}
+
+# Hollow points before the program start, filled after
+period_shapes <- scale_shape_manual(
+  values = c("Before" = 21, "After" = 16),
+  labels = c("Before" = "Before January 2025", "After" = "From January 2025")
+)
+
+# Difference-in-differences term in the `group * period` models
+did_term <- "groupEver-core:periodAfter"
+
+# Estimate, 95% Wald CI and p of the ever-core × after term; NA if the model
+# can't be fitted (e.g. too few detections)
+did_term_fit <- function(formula, data, logistic = FALSE) {
+  tryCatch(
+    {
+      fit <- if (logistic) {
+        lme4::glmer(formula, data = data, family = binomial)
+      } else {
+        lmerTest::lmer(formula, data = data)
+      }
+      coefs <- summary(fit)$coefficients
+      ci <- confint(fit, parm = did_term, method = "Wald")
+      tibble(
+        est = coefs[did_term, "Estimate"],
+        low = ci[1],
+        high = ci[2],
+        p = coefs[did_term, ncol(coefs)]
+      )
+    },
+    error = function(e) tibble(est = NA, low = NA, high = NA, p = NA)
+  )
+}
+
+# Charts and tests shared by the quality score and utility sections; `outcome`
+# is the score column. They use the person / group objects created below
+
+# Monthly mean per ever-core person, hollow points before they became core
+plot_person_monthly <- function(scores, outcome, what, y_label, y_limits) {
+  person_scores <- scores |>
+    inner_join(person_evals, by = "evaluation_id") |>
+    group_by(month, person, faculty) |>
+    summarise(value = mean(.data[[outcome]]), n = n(), .groups = "drop") |>
+    mutate(person = factor(person, levels = person_order))
+
+  ggplot(person_scores, aes(month, value, colour = person)) +
+    core_start_line +
+    geom_line(aes(group = person), linewidth = 0.7) +
+    geom_point(aes(shape = faculty), size = 2.5, stroke = 1, fill = "white") +
+    point_counts() +
+    scale_colour_manual(values = person_colors, labels = person_label) +
+    scale_shape_manual(
+      values = c("Core" = 16, "Non-core" = 21),
+      labels = c("Core" = "As core faculty", "Non-core" = "Before becoming core"),
+      breaks = c("Core", "Non-core")
+    ) +
+    # Wrap names over rows and stack the shape legend below so nothing is cropped
+    guides(
+      colour = guide_legend(order = 1, ncol = 3, byrow = TRUE),
+      shape = guide_legend(order = 2, override.aes = list(colour = "grey30"))
+    ) +
+    scale_x_month() +
+    scale_y_continuous(limits = y_limits, expand = expansion(mult = c(0, 0.02))) +
+    labs(
+      title = glue("Average AI {what} per month – faculty who were ever core"),
+      subtitle = glue(
+        "Rubric {rubric_id}; months with few evaluations are noisy"
+      ),
+      caption = no_before_caption,
+      x = NULL, y = y_label, colour = NULL, shape = NULL
+    ) +
+    plot_theme +
+    legend_stack
+}
+
+# Monthly mean per group (`eval_groups`)
+plot_group_monthly <- function(scores, outcome, what, y_label, y_limits) {
+  group_scores <- scores |>
+    inner_join(eval_groups, by = "evaluation_id") |>
+    group_by(month, group) |>
+    summarise(value = mean(.data[[outcome]]), n = n(), .groups = "drop")
+
+  ggplot(group_scores, aes(month, value, colour = group)) +
+    core_start_line +
+    geom_line(linewidth = 0.7) +
+    geom_point(size = 2.5) +
+    point_counts() +
+    scale_colour_manual(values = group_colors, breaks = names(group_colors)) +
+    scale_x_month() +
+    scale_y_continuous(limits = y_limits, expand = expansion(mult = c(0, 0.02))) +
+    labs(
+      title = glue(
+        "Average AI {what} per month – ever-core vs fellows / post docs vs other faculty"
+      ),
+      subtitle = glue("Rubric {rubric_id}; formative evaluations only"),
+      x = NULL, y = y_label, colour = NULL
+    ) +
+    plot_theme
+}
+
+# Faculty, evaluations and mean score per group and period of the DiD data
+group_period_table <- function(data, outcome, caption, digits = 1) {
+  data |>
+    group_by(Group = group, Period = period) |>
+    summarise(
+      Faculty = n_distinct(original_evaluator_id),
+      Evaluations = n(),
+      `Mean score` = round(mean(.data[[outcome]]), digits),
+      .groups = "drop"
+    ) |>
+    kable(caption = caption)
+}
+
+# Difference-in-differences linear mixed model: table of the fixed effects and
+# the ever-core × after term
+did_lmm <- function(data, outcome, unit, digits = 1) {
+  fit <- lmerTest::lmer(
+    reformulate("group * period + (1 | original_evaluator_id)", outcome),
+    data = data
+  )
+  coefs <- summary(fit)$coefficients
+  ci <- confint(fit, method = "Wald")[rownames(coefs), ]
+
+  list(
+    table = data.frame(
+      Term = c(
+        "Intercept (other faculty, before)",
+        "Ever-core vs other (before)",
+        "After vs before (other faculty)",
+        "Difference-in-differences (ever-core × after)"
+      ),
+      Estimate = round(coefs[, "Estimate"], digits),
+      `CI low` = round(ci[, 1], digits),
+      `CI high` = round(ci[, 2], digits),
+      df = round(coefs[, "df"]),
+      p = format.pval(coefs[, "Pr(>|t|)"], digits = 2, eps = 0.001),
+      check.names = FALSE
+    ) |>
+      kable(row.names = FALSE, caption = glue("Fixed effects ({unit})")),
+    est = coefs[did_term, "Estimate"],
+    ci = ci[did_term, ],
+    p = coefs[did_term, "Pr(>|t|)"]
+  )
+}
+
+# Per-person change (mean after − mean before), ever-core vs other faculty:
+# summary table and Wilcoxon rank-sum test with Hodges-Lehmann shift. Only
+# people with evaluations in both periods
+person_change_wilcox <- function(data, outcome, caption, digits = 1) {
+  person_change <- data |>
+    group_by(original_evaluator_id, group) |>
+    summarise(
+      before = mean(.data[[outcome]][period == "Before"]),
+      after = mean(.data[[outcome]][period == "After"]),
+      .groups = "drop"
+    ) |>
+    filter(!is.na(before), !is.na(after)) |>
+    mutate(change = after - before)
+
+  res <- wilcox.test(change ~ group, data = person_change, conf.int = TRUE)
+
+  list(
+    table = person_change |>
+      group_by(Group = group) |>
+      summarise(
+        Faculty = n(),
+        `Median before` = median(before),
+        `Median after` = median(after),
+        `Median change` = median(change)
+      ) |>
+      kable(digits = digits, caption = caption),
+    # group levels are Other, Ever-core, so the shift is Other - Ever-core; flip
+    # it
+    shift = -res$estimate[[1]],
+    ci = -rev(res$conf.int),
+    p = res$p.value,
+    n_core = sum(person_change$group == "Ever-core"),
+    n_other = sum(person_change$group == "Other")
+  )
+}
 ```
 
 <!--
@@ -103,39 +385,6 @@ formative_by_month <- formative_evals |> count(month, faculty)
 faculty_colors <- c("Core" = "#2a78d6", "Non-core" = "#eb6834")
 month_range <- range(formative_by_month$month) + c(-15, 15)
 
-plot_theme <- theme_minimal(base_size = 12) +
-  theme(
-    panel.grid.major.x = element_blank(),
-    panel.grid.minor = element_blank(),
-    panel.grid.major.y = element_line(colour = "grey90", linewidth = 0.3),
-    axis.text = element_text(colour = "grey35"),
-    axis.text.x = element_text(angle = 45, hjust = 1),
-    legend.position = "top",
-    legend.justification = "left",
-    plot.title.position = "plot"
-  )
-
-# Start of the core faculty program, marked on the line charts
-core_start <- as.Date("2025-01-01")
-core_start_line <- list(
-  geom_vline(
-    xintercept = core_start,
-    linetype = "dashed",
-    linewidth = 0.4,
-    colour = "grey50"
-  ),
-  annotate(
-    "text",
-    x = core_start,
-    y = 100,
-    label = "Core faculty program starts",
-    hjust = -0.05,
-    vjust = 1,
-    size = 3.2,
-    colour = "grey35"
-  )
-)
-
 month_totals <- formative_by_month |> count(month, wt = n)
 
 ggplot(formative_by_month, aes(month, n)) +
@@ -145,20 +394,9 @@ ggplot(formative_by_month, aes(month, n)) +
     colour = "white",
     linewidth = 0.4
   ) +
-  geom_text(
-    data = month_totals,
-    aes(label = n),
-    vjust = -0.4,
-    size = 3.5,
-    colour = "grey20"
-  ) +
+  bar_totals(month_totals) +
   scale_fill_manual(values = faculty_colors, breaks = c("Core", "Non-core")) +
-  scale_x_date(
-    date_breaks = "1 month",
-    date_labels = "%b %Y",
-    limits = month_range,
-    expand = c(0, 0)
-  ) +
+  scale_x_month() +
   scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
   labs(
     title = "Formative evaluations per month",
@@ -185,20 +423,9 @@ ggplot(core_by_month, aes(month, n)) +
     colour = "white",
     linewidth = 0.4
   ) +
-  geom_text(
-    data = core_totals,
-    aes(label = n),
-    vjust = -0.4,
-    size = 3.5,
-    colour = "grey20"
-  ) +
+  bar_totals(core_totals) +
   scale_fill_manual(values = clerkship_colors) +
-  scale_x_date(
-    date_breaks = "1 month",
-    date_labels = "%b %Y",
-    limits = month_range,
-    expand = c(0, 0)
-  ) +
+  scale_x_month() +
   scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
   labs(
     title = "Formative evaluations per month – core faculty only, by clerkship",
@@ -210,6 +437,7 @@ ggplot(core_by_month, aes(month, n)) +
 ```
 
 ```{r}
+#| fig-height: 4.5
 # Anyone who was core faculty at some point; evaluator rows sharing an
 # original_evaluator_id (e.g. after a title change) are the same person
 core_people <- tbl(conn, "evaluator") |>
@@ -246,13 +474,14 @@ person_by_month <- formative_evals |>
 person_order <- person_by_month |>
   count(person, wt = n, sort = TRUE) |>
   pull(person)
-person_colors <- setNames(
-  c(
-    "#2a78d6", "#eb6834", "#1baf7a", "#eda100",
-    "#e87ba4", "#008300", "#6250d6", "#e34948"
-  )[seq_along(person_order)],
-  person_order
+person_colors <- palette_colors(person_order)
+# Asterisk in the legends for people without evaluations before the program
+no_before <- setdiff(
+  person_order,
+  person_by_month$person[person_by_month$month < core_start]
 )
+person_label <- function(x) if_else(x %in% no_before, paste0(x, "*"), x)
+no_before_caption <- "* No evaluations before the core faculty program (January 2025)"
 person_by_month <- person_by_month |>
   mutate(person = factor(person, levels = person_order))
 person_totals <- person_by_month |> count(month, wt = n)
@@ -262,36 +491,34 @@ ggplot(person_by_month, aes(month, n)) +
     aes(fill = person, alpha = faculty),
     width = 25, colour = "white", linewidth = 0.4
   ) +
-  geom_text(
-    data = person_totals, aes(label = n),
-    vjust = -0.4, size = 3.5, colour = "grey20"
-  ) +
-  scale_fill_manual(values = person_colors) +
+  bar_totals(person_totals) +
+  scale_fill_manual(values = person_colors, labels = person_label) +
   # Lighter shade for evaluations given before becoming core faculty
   scale_alpha_manual(
     values = c("Core" = 1, "Non-core" = 0.35),
     labels = c("Core" = "As core faculty", "Non-core" = "Before becoming core"),
     breaks = c("Core", "Non-core")
   ) +
+  # Wrap names over rows and stack the alpha legend below so nothing is cropped
   guides(
-    fill = guide_legend(order = 1),
+    fill = guide_legend(order = 1, ncol = 3, byrow = TRUE),
     alpha = guide_legend(order = 2, override.aes = list(fill = "grey30"))
   ) +
-  scale_x_date(
-    date_breaks = "1 month", date_labels = "%b %Y",
-    limits = month_range, expand = c(0, 0)
-  ) +
+  scale_x_month() +
   scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
   labs(
     title = "Formative evaluations per month – faculty who were ever core",
     subtitle = "Includes their evaluations from before they became core faculty",
+    caption = no_before_caption,
     x = NULL, y = "Evaluations", fill = NULL, alpha = NULL
   ) +
-  plot_theme
+  plot_theme +
+  legend_stack
 ```
 
 # AI review scores over time
 ```{r}
+#| fig-height: 6
 # AI reviews (rubric `rubric_id`) of the formative evaluations of faculty who
 # were ever core; review_scores() drops reviews that aren't completed
 ai_reviews <- tbl(conn, "review_assignment") |>
@@ -300,91 +527,57 @@ ai_reviews <- tbl(conn, "review_assignment") |>
     tbl(conn, "reviewer") |> filter(human == 0) |> select(reviewer_id = id),
     by = "reviewer_id"
   ) |>
-  select(review_id = id, evaluation_id) |>
+  select(review_id = id, evaluation_id, utility = utility_score_value) |>
   collect()
 
 person_evals <- formative_evals |>
   inner_join(core_people, by = "evaluator_id") |>
   select(evaluation_id, month, person, faculty)
 
-ai_quality <- ai_reviews |>
+# Quality score (0–100) and the raw utility score (1–4) per review
+ai_scores <- ai_reviews |>
   inner_join(
     review_scores(conn, ai_reviews$review_id, error_on_incomplete = FALSE) |>
       transmute(review_id, quality = 100 * (coverage + avg_specificity + utility)),
     by = "review_id"
   )
 
-person_scores <- ai_quality |>
-  inner_join(person_evals, by = "evaluation_id") |>
-  group_by(month, person, faculty) |>
-  summarise(quality = mean(quality), n = n(), .groups = "drop") |>
-  mutate(person = factor(person, levels = person_order))
-
-ggplot(person_scores, aes(month, quality, colour = person)) +
-  core_start_line +
-  geom_line(aes(group = person), linewidth = 0.7) +
-  # Hollow points for months before the person became core faculty
-  geom_point(aes(shape = faculty), size = 2.5, stroke = 1, fill = "white") +
-  scale_colour_manual(values = person_colors) +
-  scale_shape_manual(
-    values = c("Core" = 16, "Non-core" = 21),
-    labels = c("Core" = "As core faculty", "Non-core" = "Before becoming core"),
-    breaks = c("Core", "Non-core")
-  ) +
-  guides(
-    colour = guide_legend(order = 1),
-    shape = guide_legend(order = 2, override.aes = list(colour = "grey30"))
-  ) +
-  scale_x_date(
-    date_breaks = "1 month", date_labels = "%b %Y",
-    limits = month_range, expand = c(0, 0)
-  ) +
-  scale_y_continuous(limits = c(0, 100), expand = expansion(mult = c(0, 0.02))) +
-  labs(
-    title = "Average AI quality score per month – faculty who were ever core",
-    subtitle = glue(
-      "Rubric {rubric_id}; months with few evaluations are noisy"
-    ),
-    x = NULL, y = "Mean quality score (0–100)", colour = NULL, shape = NULL
-  ) +
-  plot_theme
+plot_person_monthly(
+  ai_scores, "quality", "quality score", "Mean quality score (0–100)", c(0, 100)
+)
 ```
 
 ```{r}
 # Monthly average for the ever-core group combined (incl. before they became
-# core) vs all other faculty
-group_scores <- ai_quality |>
+# core) vs clinical fellows / post docs vs all other faculty. The title is the
+# one on the evaluator row, i.e. at the time of the evaluation
+trainee_titles <- c("CLINICAL FELLOW", "POST DOC")
+
+eval_groups <- formative_evals |>
+  select(evaluation_id, evaluator_id, month) |>
   inner_join(
-    formative_evals |> select(evaluation_id, evaluator_id, month),
-    by = "evaluation_id"
+    tbl(conn, "evaluator") |> select(evaluator_id = id, acad_title) |> collect(),
+    by = "evaluator_id"
   ) |>
-  mutate(
-    group = if_else(
-      evaluator_id %in% core_people$evaluator_id,
-      "Ever-core faculty", "All other faculty"
+  transmute(
+    evaluation_id,
+    month,
+    group = case_when(
+      evaluator_id %in% core_people$evaluator_id ~ "Ever-core faculty",
+      acad_title %in% trainee_titles ~ "Clinical fellows / post docs",
+      .default = "All other faculty"
     )
-  ) |>
-  group_by(month, group) |>
-  summarise(quality = mean(quality), n = n(), .groups = "drop")
+  )
 
-group_colors <- c("Ever-core faculty" = "#2a78d6", "All other faculty" = "#eb6834")
+group_colors <- c(
+  "Ever-core faculty" = "#2a78d6",
+  "Clinical fellows / post docs" = "#eda100",
+  "All other faculty" = "#eb6834"
+)
 
-ggplot(group_scores, aes(month, quality, colour = group)) +
-  core_start_line +
-  geom_line(linewidth = 0.7) +
-  geom_point(size = 2.5) +
-  scale_colour_manual(values = group_colors) +
-  scale_x_date(
-    date_breaks = "1 month", date_labels = "%b %Y",
-    limits = month_range, expand = c(0, 0)
-  ) +
-  scale_y_continuous(limits = c(0, 100), expand = expansion(mult = c(0, 0.02))) +
-  labs(
-    title = "Average AI quality score per month – ever-core vs all other faculty",
-    subtitle = glue("Rubric {rubric_id}; formative evaluations only"),
-    x = NULL, y = "Mean quality score (0–100)", colour = NULL
-  ) +
-  plot_theme
+plot_group_monthly(
+  ai_scores, "quality", "quality score", "Mean quality score (0–100)", c(0, 100)
+)
 
 HTML(glue("Data last modified {last_modified}"))
 ```
@@ -401,7 +594,7 @@ faculty with the change in scores of all other faculty over the same period
 (evaluations are assigned to a period by rotation date).
 
 ```{r}
-did_data <- ai_quality |>
+did_data <- ai_scores |>
   inner_join(
     formative_evals |> select(evaluation_id, evaluator_id, month),
     by = "evaluation_id"
@@ -417,22 +610,12 @@ did_data <- ai_quality |>
       if_else(evaluator_id %in% core_people$evaluator_id, "Ever-core", "Other"),
       levels = c("Other", "Ever-core")
     ),
-    period = factor(
-      if_else(month >= core_start, "After", "Before"),
-      levels = c("Before", "After")
-    )
+    period = period_factor(month)
   )
 
-did_data |>
-  group_by(group, period) |>
-  summarise(
-    Faculty = n_distinct(original_evaluator_id),
-    Evaluations = n(),
-    `Mean score` = round(mean(quality), 1),
-    .groups = "drop"
-  ) |>
-  rename(Group = group, Period = period) |>
-  kable(caption = "AI quality score (0–100) by group and period")
+group_period_table(
+  did_data, "quality", "AI quality score (0–100) by group and period"
+)
 
 # Ever-core faculty with evaluations both before and after the program start
 n_core_both <- did_data |>
@@ -477,40 +660,15 @@ using Satterthwaite's approximation of the degrees of freedom; confidence
 intervals are 95% Wald intervals.
 
 ```{r}
-did_model <- lmerTest::lmer(
-  quality ~ group * period + (1 | original_evaluator_id),
-  data = did_data
-)
-did_coef <- summary(did_model)$coefficients
-did_ci <- confint(did_model, method = "Wald")[rownames(did_coef), ]
-
-data.frame(
-  Term = c(
-    "Intercept (other faculty, before)",
-    "Ever-core vs other (before)",
-    "After vs before (other faculty)",
-    "Difference-in-differences (ever-core × after)"
-  ),
-  Estimate = round(did_coef[, "Estimate"], 1),
-  `CI low` = round(did_ci[, 1], 1),
-  `CI high` = round(did_ci[, 2], 1),
-  df = round(did_coef[, "df"]),
-  p = format.pval(did_coef[, "Pr(>|t|)"], digits = 2, eps = 0.001),
-  check.names = FALSE
-) |>
-  kable(row.names = FALSE, caption = "Fixed effects (score points)")
-
-did_term <- "groupEver-core:periodAfter"
-did_est <- did_coef[did_term, "Estimate"]
-did_est_ci <- did_ci[did_term, ]
-did_p <- did_coef[did_term, "Pr(>|t|)"]
+did_quality <- did_lmm(did_data, "quality", "score points")
+did_quality$table
 ```
 
 After the program started, the scores of ever-core faculty changed by
-**`r sprintf("%+.1f", did_est)` points** (95% CI
-`r sprintf("%.1f", did_est_ci[1])` to `r sprintf("%.1f", did_est_ci[2])`)
+**`r sprintf("%+.1f", did_quality$est)` points** (95% CI
+`r sprintf("%.1f", did_quality$ci[1])` to `r sprintf("%.1f", did_quality$ci[2])`)
 relative to the change for all other faculty
-(p = `r format.pval(did_p, digits = 2, eps = 0.001)`).
+(p = `r format.pval(did_quality$p, digits = 2, eps = 0.001)`).
 
 ## Per-faculty change (Wilcoxon rank-sum test)
 
@@ -524,38 +682,18 @@ between the groups. Ever-core faculty without evaluations before the program
 can't contribute to this test.
 
 ```{r}
-person_change <- did_data |>
-  group_by(original_evaluator_id, group) |>
-  summarise(
-    before = mean(quality[period == "Before"]),
-    after = mean(quality[period == "After"]),
-    .groups = "drop"
-  ) |>
-  filter(!is.na(before), !is.na(after)) |>
-  mutate(change = after - before)
-
-person_change |>
-  group_by(Group = group) |>
-  summarise(
-    Faculty = n(),
-    `Median before` = median(before),
-    `Median after` = median(after),
-    `Median change` = median(change)
-  ) |>
-  kable(digits = 1, caption = "Per-faculty mean AI quality score (0–100)")
-
-# group levels are Other, Ever-core, so the shift is Other - Ever-core; flip it
-wilcox_res <- wilcox.test(change ~ group, data = person_change, conf.int = TRUE)
-wilcox_shift <- -wilcox_res$estimate[[1]]
-wilcox_ci <- -rev(wilcox_res$conf.int)
+wilcox_quality <- person_change_wilcox(
+  did_data, "quality", "Per-faculty mean AI quality score (0–100)"
+)
+wilcox_quality$table
 ```
 
 The change in score for ever-core faculty differed from that of other faculty
-by **`r sprintf("%+.1f", wilcox_shift)` points** (95% CI
-`r sprintf("%.1f", wilcox_ci[1])` to `r sprintf("%.1f", wilcox_ci[2])`;
-Wilcoxon rank-sum p = `r format.pval(wilcox_res$p.value, digits = 2, eps = 0.001)`),
-based on `r sum(person_change$group == "Ever-core")` ever-core and
-`r sum(person_change$group == "Other")` other faculty.
+by **`r sprintf("%+.1f", wilcox_quality$shift)` points** (95% CI
+`r sprintf("%.1f", wilcox_quality$ci[1])` to `r sprintf("%.1f", wilcox_quality$ci[2])`;
+Wilcoxon rank-sum p = `r format.pval(wilcox_quality$p, digits = 2, eps = 0.001)`),
+based on `r wilcox_quality$n_core` ever-core and `r wilcox_quality$n_other`
+other faculty.
 
 ## Caveats
 
@@ -570,6 +708,434 @@ based on `r sum(person_change$group == "Ever-core")` ever-core and
   adjusted for
 - The outcome is the AI review score, so conclusions depend on how well it
   agrees with human reviewers (see the AI–human concordance analysis)
+
+## Competency detection over time
+```{r}
+#| fig-height: 5
+# Competencies on the rubric, in rubric order
+rubric_comps <- tbl(conn, "rubric_competency") |>
+  filter(rubric_id == local(rubric_id)) |>
+  inner_join(
+    tbl(conn, "competency") |> select(competency_id = id, name),
+    by = "competency_id"
+  ) |>
+  select(competency_id, order, name) |>
+  collect() |>
+  arrange(order)
+
+# Completed AI reviews of the formative evaluations of faculty who were ever
+# core, split at the program start
+core_reviews <- ai_scores |>
+  inner_join(person_evals, by = "evaluation_id") |>
+  mutate(period = period_factor(month)) |>
+  select(review_id, period)
+
+# One row per detected competency in those reviews
+comp_detections <- tbl(conn, "competency_score") |>
+  filter(
+    review_assignment_id %in% local(core_reviews$review_id),
+    !is.na(specificity)
+  ) |>
+  select(review_id = review_assignment_id, competency_id, specificity) |>
+  collect() |>
+  inner_join(core_reviews, by = "review_id")
+
+# % of reviews that detected each competency and its mean specificity (over
+# the reviews that detected it), per period
+comp_by_period <- core_reviews |>
+  count(period, name = "n_reviews") |>
+  cross_join(rubric_comps) |>
+  left_join(
+    comp_detections |>
+      group_by(period, competency_id) |>
+      summarise(n = n(), specificity = mean(specificity), .groups = "drop"),
+    by = c("period", "competency_id")
+  ) |>
+  mutate(
+    detected = 100 * coalesce(n, 0L) / n_reviews,
+    competency = factor(name, levels = rubric_comps$name)
+  ) |>
+  arrange(competency, period)
+
+comp_colors <- palette_colors(rubric_comps$name)
+n_reviews <- setNames(
+  distinct(comp_by_period, period, n_reviews)$n_reviews,
+  distinct(comp_by_period, period, n_reviews)$period
+)
+# Data as a dumbbell chart, one panel per measure
+comp_long <- bind_rows(
+  comp_by_period |> transmute(competency, period, measure = "% of evaluations detected", value = detected),
+  comp_by_period |> transmute(competency, period, measure = "Mean specificity (1–4)", value = specificity)
+) |>
+  # Direction of the change from before to after, for the line colour
+  group_by(competency, measure) |>
+  mutate(
+    change = if_else(
+      value[period == "After"] >= value[period == "Before"],
+      "Increase", "Decrease"
+    )
+  ) |>
+  ungroup()
+
+ggplot(comp_long, aes(value, competency)) +
+  geom_line(aes(group = competency, colour = change), linewidth = 0.9) +
+  geom_point(aes(shape = period), size = 2.5, stroke = 1, colour = "#2a78d6", fill = "white") +
+  facet_wrap(~measure, scales = "free_x") +
+  scale_y_discrete(limits = rev, labels = scales::label_wrap(30)) +
+  scale_colour_manual(
+    values = c("Increase" = "#1baf7a", "Decrease" = "#e34948"),
+    breaks = c("Increase", "Decrease")
+  ) +
+  period_shapes +
+  labs(
+    title = "Competency detection before vs after – faculty who were ever core",
+    subtitle = glue(
+      "Rubric {rubric_id}; {n_reviews['Before']} AI reviews before, ",
+      "{n_reviews['After']} after"
+    ),
+    x = NULL, y = NULL, shape = NULL, colour = NULL
+  ) +
+  plot_theme +
+  numeric_x +
+  theme(
+    panel.grid.major.y = element_blank(),
+    panel.spacing.x = unit(1.5, "lines"),
+    strip.text = element_text(hjust = 0, face = "bold")
+  )
+```
+
+Difference-in-differences per competency, on all AI reviews in the model above
+(ever-core vs other faculty, before vs after January 1, 2025), with a random
+intercept per faculty member:
+
+- Detection: logistic mixed model, `detected ~ group * period + (1 | evaluator)`;
+  the estimate is the odds ratio of the ever-core × after term (> 1: ever-core
+  faculty mention the competency more often after the program, relative to
+  other faculty)
+- Specificity: linear mixed model on the reviews that detected the competency,
+  `specificity ~ group * period + (1 | evaluator)`; the estimate is in
+  specificity points (1–4 scale)
+
+p-values are Holm-adjusted over all 16 tests.
+
+```{r}
+# One row per AI review in the DiD model and competency: detected or not, and
+# its specificity if it was
+comp_did_data <- did_data |>
+  select(review_id, original_evaluator_id, group, period) |>
+  cross_join(rubric_comps |> select(competency_id, name)) |>
+  left_join(
+    tbl(conn, "competency_score") |>
+      filter(
+        review_assignment_id %in% local(did_data$review_id),
+        !is.na(specificity)
+      ) |>
+      select(review_id = review_assignment_id, competency_id, specificity) |>
+      collect(),
+    by = c("review_id", "competency_id")
+  ) |>
+  mutate(detected = as.integer(!is.na(specificity)))
+
+comp_did <- comp_did_data |>
+  group_by(name) |>
+  group_modify(
+    \(d, key) {
+      bind_rows(
+        detection = did_term_fit(
+          detected ~ group * period + (1 | original_evaluator_id),
+          d,
+          logistic = TRUE
+        ),
+        specificity = did_term_fit(
+          specificity ~ group * period + (1 | original_evaluator_id),
+          filter(d, detected == 1)
+        ),
+        .id = "measure"
+      )
+    }
+  ) |>
+  ungroup() |>
+  mutate(
+    p_holm = p.adjust(p, method = "holm"),
+    # Odds ratios for detection, differences for specificity
+    across(
+      c(est, low, high),
+      \(x) if_else(measure == "detection", exp(x), x)
+    ),
+    text = if_else(
+      is.na(est),
+      "–",
+      sprintf("%.2f (%.2f to %.2f)", est, low, high)
+    ),
+    p_text = sapply(p_holm, format.pval, digits = 2, eps = 0.001)
+  )
+
+rubric_comps |>
+  select(name) |>
+  left_join(
+    comp_did |> filter(measure == "detection") |> select(name, text, p_text),
+    by = "name"
+  ) |>
+  left_join(
+    comp_did |> filter(measure == "specificity") |> select(name, text, p_text),
+    by = "name",
+    suffix = c("_det", "_spec")
+  ) |>
+  transmute(
+    Competency = name,
+    `Detection OR (95% CI)` = text_det,
+    `p (Holm)` = p_text_det,
+    `Specificity difference (95% CI)` = text_spec,
+    ` p (Holm)` = p_text_spec
+  ) |>
+  kable(
+    caption = "Difference-in-differences (ever-core × after) per competency"
+  )
+```
+
+### Per-faculty change per competency
+
+For each ever-core faculty member with evaluations both before and after
+January 1, 2025, the change is their value after minus their value before: %
+of their reviews that detected the competency, and mean specificity of the
+reviews that detected it (only if they had such reviews in both periods). Too
+few faculty have data in both periods for a meaningful test (a Wilcoxon
+signed-rank test can't reach p < 0.05 with 5 people), so this is descriptive
+only.
+
+```{r}
+#| fig-height: 6
+comp_person_change <- comp_did_data |>
+  filter(group == "Ever-core") |>
+  group_by(original_evaluator_id, name, period) |>
+  summarise(
+    detected = 100 * mean(detected),
+    specificity = mean(specificity, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  pivot_longer(
+    c(detected, specificity),
+    names_to = "measure",
+    values_to = "value"
+  ) |>
+  pivot_wider(names_from = period, values_from = value) |>
+  filter(!is.na(Before), !is.na(After)) |>
+  mutate(
+    change = After - Before,
+    direction = factor(
+      case_when(
+        change > 0 ~ "Increase",
+        change < 0 ~ "Decrease",
+        .default = "No change"
+      ),
+      levels = c("Increase", "No change", "Decrease")
+    ),
+    measure = if_else(
+      measure == "detected",
+      "% of reviews detected",
+      "Mean specificity (1–4)"
+    ),
+    name = factor(name, levels = rubric_comps$name)
+  )
+
+ggplot(comp_person_change, aes(change, name, colour = direction)) +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_point(
+    size = 2.5,
+    alpha = 0.8,
+    position = position_jitter(width = 0, height = 0.15, seed = 1)
+  ) +
+  facet_wrap(~measure, scales = "free_x") +
+  scale_colour_manual(
+    values = c(
+      "Increase" = "#1baf7a",
+      "No change" = "grey60",
+      "Decrease" = "#e34948"
+    )
+  ) +
+  scale_y_discrete(limits = rev, labels = scales::label_wrap(30)) +
+  labs(
+    title = "Per-faculty change after the program – ever-core faculty",
+    subtitle = glue(
+      "{n_distinct(comp_person_change$original_evaluator_id)} faculty with ",
+      "evaluations before and after; one point per person"
+    ),
+    x = "Change (after − before)",
+    y = NULL,
+    colour = NULL
+  ) +
+  plot_theme +
+  numeric_x
+
+comp_person_change |>
+  group_by(name, measure) |>
+  summarise(
+    # % points for detection, specificity points with more decimals
+    fmt = if_else(first(measure) == "% of reviews detected", "%+.0f", "%+.2f"),
+    text = glue(
+      "{sum(change > 0)} / {sum(change < 0)} of {n()}",
+      " (median {sprintf(fmt, median(change))})"
+    ),
+    .groups = "drop"
+  ) |>
+  select(-fmt) |>
+  pivot_wider(names_from = measure, values_from = text, values_fill = "–") |>
+  arrange(name) |>
+  rename(Competency = name) |>
+  kable(
+    caption = paste(
+      "Ever-core faculty who increased / decreased, of those with data in",
+      "both periods (median change)"
+    )
+  )
+```
+
+# Utility
+
+Utility is the AI's single rating of how useful an evaluation is for the
+student, on the rubric's 1–4 scale (from not useful, too vague to act upon, to
+highly useful, with student-specific, actionable recommendations for multiple
+competencies). It makes up 20% of the quality score, so this section is not
+independent of the one above: it shows whether the utility part of the score
+changed. The scores are treated as numbers (1–4), as for specificity, and the
+charts and tests are the same as for the quality score.
+
+```{r}
+#| fig-height: 6
+# Headroom above 4 for the program start label and the review counts
+plot_person_monthly(
+  ai_scores, "utility", "utility score", "Mean utility score (1–4)", c(1, 4.3)
+)
+```
+
+```{r}
+plot_group_monthly(
+  ai_scores, "utility", "utility score", "Mean utility score (1–4)", c(1, 4.3)
+)
+```
+
+```{r}
+#| fig-height: 4
+# Utility levels on the rubric, labelled by the text before the colon
+utility_levels <- tbl(conn, "rubric_utility") |>
+  filter(rubric_id == local(rubric_id)) |>
+  inner_join(
+    tbl(conn, "utility") |> select(utility_id = id, value, description),
+    by = "utility_id"
+  ) |>
+  collect() |>
+  arrange(value) |>
+  mutate(label = glue("{value}. {sub(':.*', '', description)}"))
+
+# % of AI reviews at each level, per group and period; the bar label carries
+# the number of reviews
+utility_by_period <- did_data |>
+  count(group, period, utility) |>
+  group_by(group, period) |>
+  mutate(
+    pct = 100 * n / sum(n),
+    bar = glue("{period} (n = {sum(n)})")
+  ) |>
+  ungroup() |>
+  arrange(period) |>
+  mutate(
+    bar = factor(bar, levels = unique(bar)),
+    level = factor(
+      utility,
+      levels = utility_levels$value,
+      labels = utility_levels$label
+    )
+  )
+
+# One sequential hue, light = less useful; not used elsewhere in the report
+utility_colors <- setNames(
+  c("#e0dcf7", "#b3a9ec", "#8576e0", "#5141b8"),
+  utility_levels$label
+)
+
+ggplot(utility_by_period, aes(pct, bar, fill = level)) +
+  geom_col(
+    position = position_stack(reverse = TRUE),
+    width = 0.7, colour = "white", linewidth = 0.4
+  ) +
+  geom_text(
+    aes(
+      label = if_else(pct >= 5, sprintf("%.0f%%", pct), ""),
+      colour = utility >= 3
+    ),
+    position = position_stack(vjust = 0.5, reverse = TRUE),
+    size = 3.2,
+    show.legend = FALSE
+  ) +
+  facet_wrap(
+    ~group,
+    ncol = 1,
+    scales = "free_y",
+    labeller = as_labeller(
+      c("Other" = "Other faculty", "Ever-core" = "Ever-core faculty")
+    )
+  ) +
+  scale_fill_manual(values = utility_colors) +
+  scale_colour_manual(values = c("TRUE" = "white", "FALSE" = "grey20")) +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_discrete(limits = rev) +
+  labs(
+    title = "AI utility score before vs after – ever-core vs other faculty",
+    subtitle = glue("Rubric {rubric_id}; % of AI reviews at each level"),
+    x = NULL, y = NULL, fill = NULL
+  ) +
+  plot_theme +
+  numeric_x +
+  theme(
+    panel.grid.major.y = element_blank(),
+    strip.text = element_text(hjust = 0, face = "bold"),
+    # Room for the last x-axis label
+    plot.margin = margin(5.5, 15, 5.5, 5.5)
+  )
+```
+
+## Difference-in-differences model
+
+The same linear mixed model as for the quality score, with the AI utility score
+as the outcome:
+
+`utility ~ group * period + (1 | evaluator)`
+
+```{r}
+group_period_table(
+  did_data, "utility", "AI utility score (1–4) by group and period",
+  digits = 2
+)
+
+did_utility <- did_lmm(did_data, "utility", "utility points, 1–4", digits = 2)
+did_utility$table
+```
+
+After the program started, the utility scores of ever-core faculty changed by
+**`r sprintf("%+.2f", did_utility$est)` points** (95% CI
+`r sprintf("%.2f", did_utility$ci[1])` to `r sprintf("%.2f", did_utility$ci[2])`)
+relative to the change for all other faculty
+(p = `r format.pval(did_utility$p, digits = 2, eps = 0.001)`).
+
+## Per-faculty change (Wilcoxon rank-sum test)
+
+As for the quality score: each faculty member's mean utility after minus their
+mean before, ever-core vs other faculty.
+
+```{r}
+wilcox_utility <- person_change_wilcox(
+  did_data, "utility", "Per-faculty mean AI utility score (1–4)",
+  digits = 2
+)
+wilcox_utility$table
+```
+
+The change in utility for ever-core faculty differed from that of other
+faculty by **`r sprintf("%+.2f", wilcox_utility$shift)` points** (95% CI
+`r sprintf("%.2f", wilcox_utility$ci[1])` to `r sprintf("%.2f", wilcox_utility$ci[2])`;
+Wilcoxon rank-sum p = `r format.pval(wilcox_utility$p, digits = 2, eps = 0.001)`),
+based on `r wilcox_utility$n_core` ever-core and `r wilcox_utility$n_other`
+other faculty.
 
 ```{r}
 dbFinish(conn)

@@ -1,6 +1,6 @@
 ---
 name: info-organisation
-description: Overview of what this project is about, organisation of the repo, and best practices. To be used whenever a new feature is being added, or changes are made to existing core files in the R/ or inst/ folders.
+description: Overview of what this project is about, organisation of the repo, and best practices. To be used whenever a new feature is being added, or changes are made to existing core files in the R/ or inst/ folders, or when working on the analysis reports in analysis/.
 ---
 
 # Important terminology
@@ -33,6 +33,9 @@ The repo is organised as an R package.
 
 Use this to know where to look for files, and avoid loading unnecessary ones
 
+- `./analysis`: Quarto reports analysing the review data (e.g. AI – human
+  concordance, core faculty impact). See [analysis.md](analysis.md) for the
+  data, comparisons, statistics and visualisation choices used in them.
 - `./deploy`: Auto generated files to create standalone apps for publication to
   a Posit connect server. Can be ignored unless there is a specific question
   about a file in here.
