@@ -1419,7 +1419,11 @@ dbImportEvaluations <- function(
     undecided <- conflicts |> filter(is.na(decision))
 
     dbFinish(conn, commit = commit && nrow(undecided) == 0)
-    list(summary = bind_rows(summary), conflicts = conflicts, undecided = undecided)
+    summary <- bind_rows(summary)
+    if (nrow(summary) == 0) {
+      summary <- tibble(source = character())
+    }
+    list(summary = summary, conflicts = conflicts, undecided = undecided)
   }
 
   # --- Pass 1: dry run to detect conflicts
@@ -1439,6 +1443,13 @@ dbImportEvaluations <- function(
       ),
       "\nUse dry_run = TRUE to get the full conflict table"
     )
+  }
+
+  if (nrow(result$summary) == 0) {
+    if (verbose) message("Nothing new to import")
+    result$undecided <- NULL
+    result$backup <- NULL
+    return(invisible(result))
   }
 
   if (dry_run) {
