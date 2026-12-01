@@ -31,6 +31,7 @@ Imports:
   pins,
   pkgload,
   processx,
+  ps,
   readxl,
   rlang,
   RSQLite,

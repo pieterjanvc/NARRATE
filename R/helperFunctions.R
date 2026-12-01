@@ -670,18 +670,21 @@ batch_status_notify <- function(
 #'
 #' Monitors run on this machine and die with a reboot / shutdown, so use this
 #' to decide whether to relaunch one. Matches the notify_<batch_id>_<stamp>.R
-#' script path batch_status_notify() starts Rscript with (Linux / macOS only,
-#' uses pgrep).
+#' script path batch_status_notify() starts Rscript with. Uses the ps package,
+#' so it works on Windows, Linux and macOS.
 #'
 #' @param batch_id Internal batch ID (row id in the batch table)
 #'
 #' @returns TRUE if a monitor process for the batch is running
 batch_monitor_running <- function(batch_id) {
-  pids <- suppressWarnings(system2(
-    "pgrep", c("-f", shQuote(sprintf("notify_%d_[0-9-]+\\.R", batch_id))),
-    stdout = TRUE, stderr = FALSE
-  ))
-  length(pids) > 0
+  pattern <- sprintf("notify_%d_[0-9-]+\\.R", batch_id)
+  procs <- ps::ps()
+  procs <- procs[grepl("^(Rscript|Rterm|R)(\\.exe)?$", procs$name, ignore.case = TRUE), ]
+  any(vapply(procs$ps_handle, function(h) {
+    # Processes can exit or deny access between listing and reading
+    cmd <- tryCatch(ps::ps_cmdline(h), error = function(e) character(0))
+    any(grepl(pattern, cmd))
+  }, logical(1)))
 }
 
 #' Send a PushOver notification
