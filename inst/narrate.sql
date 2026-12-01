@@ -7,7 +7,9 @@ CREATE TABLE "student" (
   "acad_prog_trk" TEXT,
   "gender" TEXT,
   "urim_flg" TEXT,
-  "age" REAL
+  "age" REAL, -- age at the extract date of the dataset it first came from
+  "birth_year_min" INTEGER, -- birth year range derived from age + extract date
+  "birth_year_max" INTEGER
 );
 
 CREATE TABLE "evaluator" (
@@ -51,6 +53,18 @@ CREATE TABLE "question" (
   "question" TEXT NOT NULL
 );
 
+CREATE TABLE "import" (
+  "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+  "timestamp" TEXT DEFAULT (datetime('now', 'localtime')),
+  "source" TEXT NOT NULL,
+  "md5" TEXT,
+  "extract_date" TEXT,
+  "n_rows" INTEGER,
+  "n_evaluations_new" INTEGER,
+  "n_answers_new" INTEGER,
+  "note" TEXT
+);
+
 CREATE TABLE "answer" (
   "id" INTEGER PRIMARY KEY AUTOINCREMENT,
   "question_id" INTEGER NOT NULL,
@@ -59,6 +73,7 @@ CREATE TABLE "answer" (
   "answer_txt" TEXT,
   "answer_txt_redacted" TEXT,
   "rowid" INTEGER,
+  "import_id" INTEGER REFERENCES "import"("id"),
   FOREIGN KEY ("evaluation_id") REFERENCES "evaluation"("id") ON DELETE CASCADE,
   FOREIGN KEY ("question_id") REFERENCES "question"("id") ON DELETE CASCADE
 );

@@ -4,7 +4,13 @@
 \alias{dbAddEvaluations}
 \title{Parse data from a combined format and insert it into the database}
 \usage{
-dbAddEvaluations(combined_data, dbPath, redactedOnly = F)
+dbAddEvaluations(
+  combined_data,
+  dbPath,
+  redactedOnly = F,
+  extract_date = NA,
+  ...
+)
 }
 \arguments{
 \item{combined_data}{Dataframe of the original data}
@@ -13,10 +19,17 @@ dbAddEvaluations(combined_data, dbPath, redactedOnly = F)
 
 \item{redactedOnly}{(Default = FALSE) If TRUE, only redacted evlaluations are
 put into the database the version with identifiers is omitted}
+
+\item{extract_date}{(Default = NA) Extract date of the data, used to derive
+birth years from ages. NA skips this}
+
+\item{...}{Other arguments passed on to \code{\link[=dbImportEvaluations]{dbImportEvaluations()}}}
 }
 \value{
 TRUE if success
 }
 \description{
-Parse data from a combined format and insert it into the database
+Deprecated: use \code{\link[=dbImportEvaluations]{dbImportEvaluations()}}, which can add data to an existing
+database without duplicating it. This wrapper creates the database if
+needed and imports \code{combined_data} with it.
 }

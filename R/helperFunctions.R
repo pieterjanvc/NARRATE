@@ -6,7 +6,14 @@
 #' of evaluations to every reviewer so review can start immediately.
 #'
 #' @param path Path to the (new) NARRATE SQLite database
-#' @param dataset Path to the .xlsx file with the combined evaluation data
+#' @param dataset Path(s) to the .xlsx file(s) with the combined evaluation
+#' data. Multiple datasets are combined, keeping only unique data (see
+#' [dbImportEvaluations()])
+#' @param extract_date (Default = NULL) Extract date of each dataset, used to
+#' derive birth years from ages. NULL takes it from the file name; see
+#' [dbImportEvaluations()]
+#' @param ... Conflict decisions passed on to [dbImportEvaluations()], e.g.
+#' `evaluator_conflict = "update"`
 #' @param default_ai (Default = llm_default_model) Model name used to create the
 #' default AI reviewer
 #' @param default_reviewers (Default = c("TK", "AW", "KM", "test")) Usernames
@@ -27,7 +34,6 @@
 #' @param verbose (Default = TRUE) Show messages with the steps in the process
 #'
 #' @import dplyr
-#' @importFrom readxl read_xlsx
 #'
 #' @returns A list with the AI and human reviewer records, the rubric id,
 #' the sampled evaluation ids and the created review assignments. The
@@ -38,6 +44,7 @@
 narrate_init <- function(
   path,
   dataset,
+  extract_date = NULL,
   default_ai = llm_default_model,
   default_reviewers = c("TK", "AW", "KM", "test"),
   n_assigned = 3,
@@ -45,7 +52,8 @@ narrate_init <- function(
   seed = 1,
   redactedOnly = TRUE,
   force_overwrite = FALSE,
-  verbose = TRUE
+  verbose = TRUE,
+  ...
 ) {
   if (pkgload::is_dev_package("NARRATE")) {
     schema <- "inst/narrate.sql"
@@ -95,8 +103,15 @@ narrate_init <- function(
   if (verbose) {
     print("Adding data")
   }
-  combined_data <- readxl::read_xlsx(dataset)
-  dbAddEvaluations(combined_data, path, redactedOnly = redactedOnly)
+  dbImportEvaluations(
+    path,
+    dataset,
+    extract_date = extract_date,
+    redacted_only = redactedOnly,
+    backup = FALSE,
+    verbose = verbose,
+    ...
+  )
 
   if (verbose) {
     print("Random initial review assignments")
