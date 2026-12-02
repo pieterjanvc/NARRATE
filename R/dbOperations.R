@@ -1391,7 +1391,7 @@ dbCompReanchorApply <- function(
   # span nests (or is nested by) another competency's existing quote is a
   # legitimate rule-2 conflict, and llm_comp_reanchor_run() re-checks
   # dbCompExtractionCheckConflicts() afterwards and routes such reviews to the
-  # resolve step (statusCode 6).
+  # resolve step (statusCode -313).
   tgt$new_start <- NA_integer_
   tgt$new_end <- NA_integer_
   tgt$new_text <- NA_character_
@@ -1497,7 +1497,7 @@ dbRowsMissing <- function(data, conn, table) {
 #' @param targetDbPath Path to the target NARRATE database to merge into (modified in place)
 #' @param review_ids Integer vector of review_assignment IDs (from the local db) to merge
 #' @param statusCodes review_assignment statusCode values considered "completed"
-#'   (default \code{c(2, -1, 5)}: completed, completed with flag, batch scoring complete)
+#'   (default: completed and completed with flag, see ra_status)
 #' @param show_warnings (Default = TRUE) Emit a \code{warning()} for review_ids
 #'   that are skipped because they don't exist locally, aren't completed, or
 #'   already exist in the target
@@ -1515,7 +1515,7 @@ dbMergeReviews <- function(
   localDbPath,
   targetDbPath,
   review_ids,
-  statusCodes = c(2, -1, 5),
+  statusCodes = ra_status[c("completed", "flagged")],
   show_warnings = TRUE
 ) {
   localConn <- dbGetConn(localDbPath)

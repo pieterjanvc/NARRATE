@@ -280,27 +280,14 @@ server <- function(input, output, session) {
   ra_codes <- status_codes(conn, "review_assignment") |>
     mutate(code = as.integer(code))
   ra_code_desc <- setNames(ra_codes$description, ra_codes$code)
-  ra_new <- ra_codes$code[ra_codes$description == "New"]
-  ra_inprogress <- ra_codes$code[ra_codes$description == "In progress"]
-  ra_flagged <- ra_codes$code[ra_codes$description == "Completed with flag"]
-  ra_completed <- ra_codes$code[ra_codes$description == "Completed"]
-  ra_completed_label <- if (length(ra_completed) > 0L) {
-    unname(ra_code_desc[as.character(ra_completed[1L])])
-  } else {
-    "Completed"
-  }
-  ra_ai_done <- ra_codes$code[ra_codes$description == "Batch scoring complete"]
-  ra_batch_ext_done <- ra_codes$code[
-    ra_codes$description == "Batch extraction complete"
-  ]
-  ra_done_codes <- c(ra_flagged, ra_completed, ra_ai_done)
-  ra_display_codes <- c(
-    ra_flagged,
-    ra_new,
-    ra_inprogress,
-    ra_completed,
-    ra_ai_done
-  )
+  # Status codes: see ra_status (R/status.R). AI reviews end at "completed"
+  # too once scored.
+  ra_new <- ra_status[["new"]]
+  ra_inprogress <- ra_status[["in_progress"]]
+  ra_flagged <- ra_status[["flagged"]]
+  ra_completed <- ra_status[["completed"]]
+  ra_done_codes <- c(ra_flagged, ra_completed)
+  ra_display_codes <- c(ra_flagged, ra_new, ra_inprogress, ra_completed)
 
   # ── Rubric data ──────────────────────────────────────────────────────────────
   # Load once per session. Competency order comes from rubric_competency.order
@@ -523,10 +510,9 @@ server <- function(input, output, session) {
             ra_new,
             ra_flagged,
             ra_completed,
-            ra_ai_done,
             setdiff(
               ra_codes$code,
-              c(ra_inprogress, ra_new, ra_flagged, ra_completed, ra_ai_done)
+              c(ra_inprogress, ra_new, ra_flagged, ra_completed)
             )
           )
         ),
@@ -539,10 +525,7 @@ server <- function(input, output, session) {
           ifelse(complete == 1, "complete", "incomplete"),
           ifelse(summary_flg == 1, "summative", "formative"),
           rubric_id,
-          case_when(
-            statusCode %in% c(ra_completed, ra_ai_done) ~ ra_completed_label,
-            TRUE ~ coalesce(ra_code_desc[as.character(statusCode)], "Error")
-          )
+          coalesce(ra_code_desc[as.character(statusCode)], "Error")
         )
       )
 
@@ -555,7 +538,7 @@ server <- function(input, output, session) {
       left_join(lblInfo, by = "statusCode") |>
       mutate(n = ifelse(is.na(n), 0, n)) |>
       pull(n)
-    # lblInfo order matches ra_display_codes: flagged, new, in-progress, completed, ai-done
+    # lblInfo order matches ra_display_codes: flagged, new, in-progress, completed
 
     updateSelectInput(
       session,
@@ -564,7 +547,7 @@ server <- function(input, output, session) {
         "%i to start - %i in progress - %i completed",
         lblInfo[2],
         lblInfo[3],
-        lblInfo[4] + lblInfo[5] + lblInfo[1]
+        lblInfo[4] + lblInfo[1]
       ),
       choices = setNames(reviews$id, reviews$descr),
       selected = ifelse(missing(selected), reviews$id[1], selected)
@@ -613,7 +596,7 @@ server <- function(input, output, session) {
     # Step 2: scoring (only if extraction succeeded)
     if (
       !is.null(extract_res) &&
-        isTRUE(extract_res$statusCode == ra_batch_ext_done)
+        isTRUE(extract_res$statusCode == ra_status[["extracted"]])
     ) {
       llm_comp_score_run(conn, review_ids = rid, force = TRUE)
     }
@@ -626,12 +609,12 @@ server <- function(input, output, session) {
     updateReviewID(input$reviewID)
     forceRefresh(forceRefresh() + 1)
     showNotification(
-      if (isTRUE(final_status == ra_ai_done)) {
+      if (isTRUE(final_status == ra_completed)) {
         "AI review complete"
       } else {
         "AI review failed"
       },
-      type = if (isTRUE(final_status == ra_ai_done)) "message" else "error"
+      type = if (isTRUE(final_status == ra_completed)) "message" else "error"
     )
   })
 

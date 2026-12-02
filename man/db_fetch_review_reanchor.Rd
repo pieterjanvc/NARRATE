@@ -24,7 +24,7 @@ For each review, collects every \code{competency_text} row that has no located
 position (\verb{start IS NULL}) - the paraphrased / unlocatable AI quotes - plus
 the evaluation text rendered the same way the extraction step saw it
 (\code{dbGetEvals(html = FALSE)} then \code{dedupe_repeated_paragraphs()}). Filters to
-\code{statusCode == 5} (Batch scoring complete) unless \code{force = TRUE}.
+statusCode 1 (Completed) unless \code{force = TRUE}.
 }
 \details{
 Rows already flagged \code{locate_status = 'unlocated'} are still returned so a

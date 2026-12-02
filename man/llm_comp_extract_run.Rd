@@ -24,19 +24,18 @@ llm_comp_extract_run(
 \item{endpoint}{Gateway base URL. Default = llm_default_endpoint}
 
 \item{max_output_tokens}{Output token cap, reasoning tokens included.
-Default = 2500. Raise it to rerun reviews left at statusCode -5
-(extraction truncated), together with force = TRUE.}
+Default = 2500. Raise it to rerun truncated reviews (-312), together
+with force = TRUE.}
 
 \item{verbose}{Print progress messages. Default = FALSE}
 
-\item{force}{Reprocess even if statusCode != 0. Default = FALSE}
+\item{force}{Reprocess even if not new (statusCode 0). Default = FALSE}
 }
 \value{
 Data frame summarising results per review_id
-(review_id, statusCode, tokens_in, tokens_out). statusCode 6 means
-extraction succeeded but dbCompExtractionCheckConflicts() found a rule-2
-violation, -5 that the output hit max_output_tokens (see status_codes
-table).
+(review_id, statusCode, tokens_in, tokens_out): 311 extracted, -313
+extracted with a rule-2 conflict, -312 output hit max_output_tokens, -311
+failed (see ra_status)
 }
 \description{
 Fetches evaluation text and prompts from the database, calls llm_comp_extract()

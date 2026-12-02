@@ -24,7 +24,7 @@ llm_comp_reanchor_run(
 
 \item{verbose}{Print progress messages. Default = FALSE}
 
-\item{force}{Process even if not at statusCode 5. Default = FALSE}
+\item{force}{Process even if not completed (statusCode 1). Default = FALSE}
 }
 \value{
 Data frame summarising results per review (review_id, statusCode,
@@ -33,7 +33,7 @@ NULL if none of the given IDs have anything to re-anchor
 }
 \description{
 Phase 2 of the paraphrased-quote fix (dev/paraphrase_fix_plan.md). For each
-review at statusCode 5 (Batch scoring complete) that still has
+review at statusCode 1 (Completed) that still has
 \code{competency_text} rows with no located position, builds one re-anchor
 request (build_reanchor_items()) from the evaluation text and the unplaced
 quotes, asks the LLM for the verbatim span each quote refers to
@@ -42,13 +42,13 @@ quotes, asks the LLM for the verbatim span each quote refers to
 \details{
 Per review, the resulting statusCode is:
 \itemize{
-\item 3  if any row was re-anchored (text_match changed) and no rule-2
+\item 311  if any row was re-anchored (text_match changed) and no rule-2
 conflict resulted - ready for re-scoring
-\item 6  if a re-anchor introduced a rule-2 conflict - needs resolve first
-\item 5  unchanged (nothing re-anchored, or the API call failed) - any rows
-the model couldn't anchor are now marked locate_status = 'unlocated'
-for human review
+\item -313 if a re-anchor introduced a rule-2 conflict - needs resolve first
+\item 1    unchanged (nothing re-anchored, or the API call failed) - any rows
+the model couldn't anchor are now marked locate_status =
+'unlocated' for human review
 }
 
-No batch equivalent yet - see llm_comp_reanchor_batch_submit() when added.
+Batch equivalent: llm_comp_reanchor_batch_submit().
 }

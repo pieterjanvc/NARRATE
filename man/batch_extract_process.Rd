@@ -18,6 +18,6 @@ Updated batch info data frame
 Fetches and parses the batch output, writes competency extraction data to
 the database via dbCompExtraction(), and updates review_assignment status codes.
 Reviews with a rule-2 conflict (see dbCompExtractionCheckConflicts()) are
-left at statusCode 6 (Extraction conflict pending) instead of 3, which
+left at statusCode -313 (Extraction conflict) instead of 311, which
 also keeps them out of scoring.
 }

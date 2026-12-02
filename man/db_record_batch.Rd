@@ -4,7 +4,7 @@
 \alias{db_record_batch}
 \title{Record a submitted batch job and link review assignments}
 \usage{
-db_record_batch(conn, file_input_id, batch_id, review_ids, review_status)
+db_record_batch(conn, file_input_id, batch_id, review_ids, step)
 }
 \arguments{
 \item{conn}{DB connection}
@@ -15,13 +15,14 @@ db_record_batch(conn, file_input_id, batch_id, review_ids, review_status)
 
 \item{review_ids}{Integer vector of review_assignment IDs in this batch}
 
-\item{review_status}{statusCode to set on linked review_assignments}
+\item{step}{"extract", "resolve", "score" or "reanchor"}
 }
 \value{
 Inserted batch record data frame
 }
 \description{
-Inserts a batch record, creates batch_review links, and updates
-review_assignment.statusCode for all submitted IDs.
-Used by both llm_comp_extract_batch_submit() and llm_comp_score_batch_submit().
+Inserts a batch record (mode 'batch' with its step), creates batch_review
+links, and moves the reviews to the step's submitted status (ra_submitted).
+The per-review outcome is filled in when the batch is processed
+(db_batch_outcome()).
 }

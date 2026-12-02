@@ -27,16 +27,16 @@ llm_comp_reanchor_batch_submit(
 
 \item{verbose}{Print progress messages. Default = FALSE}
 
-\item{force}{Submit even if not at statusCode 5. Default = FALSE}
+\item{force}{Submit even if not at statusCode 1. Default = FALSE}
 }
 \value{
 Inserted batch record data frame
 }
 \description{
 Batch equivalent of llm_comp_reanchor_run() (Phase 2 of the paraphrased-quote
-fix). For each review at statusCode 5 with unplaced competency_text rows,
+fix). For each review at statusCode 1 with unplaced competency_text rows,
 builds one re-anchor request (build_reanchor_items() + the shared
 inst/prompt_comp_reanchor.md), uploads them as one batch, and records it.
-Submitted reviews move to statusCode 8 (Reanchor batch submitted);
+Submitted reviews move to statusCode 340 (Re-anchor submitted);
 batch_reanchor_process() applies the results.
 }

@@ -687,6 +687,22 @@ batch_monitor_running <- function(batch_id) {
   }, logical(1)))
 }
 
+#' Stop the batch_status_notify() monitor(s) of a batch
+#'
+#' Linux / macOS only (uses pkill), see batch_monitor_running().
+#'
+#' @param batch_id Internal batch ID (row id in the batch table)
+#'
+#' @returns TRUE if a monitor was running (and has been signalled to stop)
+batch_monitor_stop <- function(batch_id) {
+  if (!batch_monitor_running(batch_id)) return(FALSE)
+  system2(
+    "pkill", c("-f", shQuote(sprintf("notify_%d_[0-9-]+\\.R", batch_id))),
+    stdout = FALSE, stderr = FALSE
+  )
+  TRUE
+}
+
 #' Send a PushOver notification
 #'
 #' Reads the PushOver credentials (JSON with url, key and user) from the

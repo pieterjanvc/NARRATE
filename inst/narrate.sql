@@ -107,6 +107,8 @@ CREATE TABLE "batch" (
   "created" TEXT DEFAULT (datetime('now', 'localtime')),
   "checked" TEXT,
   "finished" TEXT,
+  "mode" TEXT NOT NULL DEFAULT 'batch', -- 'batch' (API batch) or 'live' (synchronous run, no API ids)
+  "step" TEXT, -- 'extract', 'resolve', 'score' or 'reanchor'
   "statusCode" INTEGER NOT NULL,
   "n_requests" INTEGER,
   "tokens_in" INTEGER,
@@ -143,7 +145,10 @@ CREATE TABLE "review_assignment" (
 CREATE TABLE "batch_review" (
   "id" INTEGER PRIMARY KEY AUTOINCREMENT,
   "batch_id" INTEGER NOT NULL,
-  "review_assignment_id" INTEGER NOT NULL,  
+  "review_assignment_id" INTEGER NOT NULL,
+  "statusCode" INTEGER, -- review statusCode this try ended at (NULL until processed)
+  "tokens_in" INTEGER,
+  "tokens_out" INTEGER,
   FOREIGN KEY ("batch_id") REFERENCES "batch"("id") ON DELETE CASCADE,
   FOREIGN KEY ("review_assignment_id") REFERENCES "review_assignment"("id") ON DELETE CASCADE
 );
@@ -291,23 +296,28 @@ CREATE TABLE "status_codes" (
 );
 
 INSERT INTO "status_codes" ("table", "code", "description", "note") VALUES
-  -- review_assignment: shared (human + AI)
-  ('review_assignment', -1, 'Completed with flag',        'Human reviewer flagged'),
-  ('review_assignment',  0, 'New',                        NULL),
-  ('review_assignment',  1, 'In progress',                'Human: reviewer started; AI: extraction submitted to batch'),
-  ('review_assignment',  2, 'Completed',                  'Human completion or legacy single-call AI'),
-  -- review_assignment: AI batch only
-  ('review_assignment', -2, 'AI extraction failed',       NULL),
-  ('review_assignment', -3, 'AI scoring failed',          NULL),
-  ('review_assignment', -4, 'Extraction conflict unresolved', 'Resolve attempts exhausted (see llm_comp_resolve_run()); needs human review'),
-  ('review_assignment', -5, 'AI extraction truncated',    'Output hit max_output_tokens (reasoning tokens count towards it); rerun with llm_comp_extract_run(..., max_output_tokens = <higher>, force = TRUE)'),
-  ('review_assignment', -6, 'AI scoring truncated',       'Output hit max_output_tokens (reasoning tokens count towards it); rerun with llm_comp_score_run(..., max_output_tokens = <higher>, force = TRUE)'),
-  ('review_assignment',  3, 'Batch extraction complete',  NULL),
-  ('review_assignment',  4, 'Batch scoring submitted',    NULL),
-  ('review_assignment',  5, 'Batch scoring complete',     NULL),
-  ('review_assignment',  6, 'Extraction conflict pending', 'Rule-2 ("one competency per quote") violation detected by dbCompExtractionCheckConflicts(); needs resolution'),
-  ('review_assignment',  7, 'Conflict resolve batch submitted', 'Rule-2 conflict resolution submitted to batch (see llm_comp_resolve_batch_submit()); batch_resolve_process() moves it to 3, back to 6 for another round, or -4 if attempts exhausted'),
-  ('review_assignment',  8, 'Reanchor batch submitted', 'Paraphrased competency evidence submitted to batch (see llm_comp_reanchor_batch_submit()); batch_reanchor_process() moves it to 3, to 6 if a re-anchor created a rule-2 conflict, or back to 5 if nothing could be re-anchored (unplaced rows are flagged locate_status = ''unlocated'')'),
+  -- review_assignment: generated from ra_status_table (R/status.R), keep in
+  -- sync. Positive = success / progress, negative = issue, 0 = new; general
+  -- -100..100, human +/-2xx, AI +/-3xx (tens digit = step: 1 extraction,
+  -- 2 conflict resolution, 3 scoring, 4 re-anchor; last digit = outcome:
+  -- 0 submitted, 1 done / failed, 2 truncated, 3 conflict, 9 gave up)
+  ('review_assignment',     0, 'New', 'Assigned, not started'),
+  ('review_assignment',     1, 'Completed', 'Human review submitted, or AI review scored'),
+  ('review_assignment',    -1, 'Completed with flag', 'Human review submitted with a flag'),
+  ('review_assignment',   201, 'In progress', 'Human reviewer started'),
+  ('review_assignment',   310, 'Extraction submitted', 'AI: extraction batch open'),
+  ('review_assignment',   311, 'Extracted', 'AI: extraction done without rule-2 conflicts, ready to score'),
+  ('review_assignment',  -311, 'Extraction failed', 'AI: extraction call or parse failed; fix with llm_review_fix()'),
+  ('review_assignment',  -312, 'Extraction truncated', 'AI: extraction output hit max_output_tokens; fix with llm_review_fix()'),
+  ('review_assignment',  -313, 'Extraction conflict', 'AI: rule-2 (one competency per quote) conflict found; fix with llm_review_fix()'),
+  ('review_assignment',  -319, 'Extraction gave up', 'AI: extraction failed llm_max_attempts times; needs a human'),
+  ('review_assignment',   320, 'Conflict resolution submitted', 'AI: conflict resolution batch open'),
+  ('review_assignment',  -329, 'Conflict resolution gave up', 'AI: conflicts left after llm_max_attempts resolution tries; needs a human'),
+  ('review_assignment',   330, 'Scoring submitted', 'AI: scoring batch open'),
+  ('review_assignment',  -331, 'Scoring failed', 'AI: scoring call or parse failed; fix with llm_review_fix()'),
+  ('review_assignment',  -332, 'Scoring truncated', 'AI: scoring output hit max_output_tokens; fix with llm_review_fix()'),
+  ('review_assignment',  -339, 'Scoring gave up', 'AI: scoring failed llm_max_attempts times; needs a human'),
+  ('review_assignment',   340, 'Re-anchor submitted', 'AI: re-anchor batch open (afterwards: completed, extracted or conflict)'),
   -- batch
   ('batch', -3, 'Cancelled',   NULL),
   ('batch', -2, 'Expired',     NULL),
@@ -491,3 +501,6 @@ INSERT INTO "rubric_sentiment" ("rubric_id", "sentiment_id") VALUES
 
 INSERT INTO "rubric_rule" ("rubric_id", "rule_id", "order") VALUES
   (1, 1, 1), (1, 2, 2), (1, 3, 3), (1, 4, 4), (1, 5, 5), (1, 6, 6);
+
+-- Schema version (see dbMigrateReviewStatus())
+PRAGMA user_version = 2;

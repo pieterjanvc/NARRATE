@@ -40,11 +40,7 @@ review_scores <- function(
   w_s <- specificity_weight / w_sum
   w_u <- utility_weight / w_sum
 
-  ra_codes <- status_codes(conn, "review_assignment")
-  ra_done_codes <- ra_codes$code[
-    ra_codes$description %in%
-      c("Completed with flag", "Completed", "Batch scoring complete")
-  ]
+  ra_done_codes <- ra_status[c("flagged", "completed")]
 
   ra_all <- tbl(conn, "review_assignment") |>
     filter(id %in% local(review_ids)) |>

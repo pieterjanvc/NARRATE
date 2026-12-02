@@ -12,11 +12,10 @@ db_batch_step(conn, batch_id)
 \item{batch_id}{Internal batch ID (row id in the batch table)}
 }
 \value{
-"extract", "resolve" or "score", or NA if none of the batch's
-reviews is at a submitted status (e.g. already processed)
+The batch's step ("extract", "resolve", "score" or "reanchor"), or
+NA if unknown or none of its reviews is still at that step's submitted
+status (e.g. handled live meanwhile), i.e. nothing to process
 }
 \description{
-The batch table doesn't record the step, but until a batch is processed its
-reviews carry the "submitted" statusCode of that step: 1 extraction,
-7 conflict resolution, 4 scoring.
+Pipeline step of an unprocessed batch
 }

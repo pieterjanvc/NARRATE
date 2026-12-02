@@ -18,19 +18,19 @@ Updated batch info data frame
 Batch equivalent of llm_comp_reanchor_run(). Fetches and parses the batch
 output and, per review, re-derives the itemId -> competency_text_id mapping
 from its current unplaced rows (deterministic - nothing touches a review
-between submit at statusCode 8 and here), applies the model's spans via
+between submit at statusCode 340 and here), applies the model's spans via
 dbCompReanchorApply(), and re-checks for rule-2 conflicts.
 }
 \details{
 Per review, the resulting statusCode is:
 \itemize{
-\item 3  if >= 1 row was re-anchored and no rule-2 conflict resulted
-\item 6  if a re-anchor created a rule-2 conflict (goes to the resolve step)
-\item 5  unchanged (nothing re-anchored, a parse failure, or the current
+\item 311  if >= 1 row was re-anchored and no rule-2 conflict resulted
+\item -313 if a re-anchor created a rule-2 conflict (goes to the resolve step)
+\item 1    unchanged (nothing re-anchored, a parse failure, or the current
 unplaced-row count no longer matches the request) - any rows the
 model couldn't anchor are marked locate_status = 'unlocated'
 }
 
-A parse failure or count mismatch leaves the review at 5 for another
+A parse failure or count mismatch leaves the review at 1 for another
 llm_comp_reanchor_batch_submit() round.
 }

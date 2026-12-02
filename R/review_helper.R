@@ -494,20 +494,20 @@ db_fetch_review_extract <- function(conn, review_ids, force = FALSE) {
     collect()
 
   if (!force) {
-    if (nrow(filter(review_info, statusCode == 0)) == 0) {
+    if (nrow(filter(review_info, statusCode == ra_status[["new"]])) == 0) {
       warning(
-        "No new review assignments to process (statusCode == 0). ",
+        "No new review assignments to process (statusCode 0). ",
         "Use force = TRUE to reprocess."
       )
       return(NULL)
     }
-    not_new <- review_info$review_id[review_info$statusCode != 0]
+    not_new <- review_info$review_id[review_info$statusCode != ra_status[["new"]]]
     if (length(not_new) > 0) {
       warning(
-        length(not_new), " review_assignment(s) skipped (statusCode != 0): ",
+        length(not_new), " review_assignment(s) skipped (not new): ",
         paste(not_new, collapse = ", ")
       )
-      review_info <- filter(review_info, statusCode == 0)
+      review_info <- filter(review_info, statusCode == ra_status[["new"]])
     }
   }
 
@@ -521,7 +521,7 @@ db_fetch_review_extract <- function(conn, review_ids, force = FALSE) {
 
 #' Fetch review info for the scoring step
 #'
-#' Joins review_assignment with the scoring prompt. Filters to statusCode == 3
+#' Joins review_assignment with the scoring prompt. Filters to statusCode 311
 #' (extraction complete) unless force = TRUE.
 #' Used by both llm_comp_score_run() and llm_comp_score_batch_submit().
 #'
@@ -546,20 +546,20 @@ db_fetch_review_score <- function(conn, review_ids, force = FALSE) {
     collect()
 
   if (!force) {
-    if (nrow(filter(review_info, statusCode == 3)) == 0) {
+    if (nrow(filter(review_info, statusCode == ra_status[["extracted"]])) == 0) {
       warning(
-        "No review assignments ready to score (statusCode == 3). ",
+        "No review assignments ready to score (statusCode 311). ",
         "Run extraction first, or use force = TRUE."
       )
       return(NULL)
     }
-    not_ready <- review_info$review_id[review_info$statusCode != 3]
+    not_ready <- review_info$review_id[review_info$statusCode != ra_status[["extracted"]]]
     if (length(not_ready) > 0) {
       warning(
-        length(not_ready), " review_assignment(s) skipped (statusCode != 3): ",
+        length(not_ready), " review_assignment(s) skipped (not extracted): ",
         paste(not_ready, collapse = ", ")
       )
-      review_info <- filter(review_info, statusCode == 3)
+      review_info <- filter(review_info, statusCode == ra_status[["extracted"]])
     }
   }
 
@@ -570,7 +570,7 @@ db_fetch_review_score <- function(conn, review_ids, force = FALSE) {
 #'
 #' Joins review_assignment with rubric_id and, for each review, re-runs
 #' dbCompExtractionCheckConflicts() to get its current rule-2 conflicts.
-#' Filters to statusCode == 6 (Extraction conflict pending) unless force = TRUE.
+#' Filters to statusCode -313 (Extraction conflict) unless force = TRUE.
 #' Used by llm_comp_resolve_batch_submit() (the live path keeps this logic
 #' inline in llm_comp_resolve_run()).
 #'
@@ -593,20 +593,20 @@ db_fetch_review_resolve <- function(conn, review_ids, force = FALSE) {
     collect()
 
   if (!force) {
-    if (nrow(filter(review_info, statusCode == 6)) == 0) {
+    if (nrow(filter(review_info, statusCode == ra_status[["extract_conflict"]])) == 0) {
       warning(
         "No review assignments with a pending extraction conflict ",
-        "(statusCode == 6). Use force = TRUE to reprocess."
+        "(statusCode -313). Use force = TRUE to reprocess."
       )
       return(NULL)
     }
-    not_pending <- review_info$review_id[review_info$statusCode != 6]
+    not_pending <- review_info$review_id[review_info$statusCode != ra_status[["extract_conflict"]]]
     if (length(not_pending) > 0) {
       warning(
-        length(not_pending), " review_assignment(s) skipped (statusCode != 6): ",
+        length(not_pending), " review_assignment(s) skipped (no pending conflict): ",
         paste(not_pending, collapse = ", ")
       )
-      review_info <- filter(review_info, statusCode == 6)
+      review_info <- filter(review_info, statusCode == ra_status[["extract_conflict"]])
     }
   }
 
@@ -637,7 +637,7 @@ db_fetch_review_resolve <- function(conn, review_ids, force = FALSE) {
 #' position (`start IS NULL`) - the paraphrased / unlocatable AI quotes - plus
 #' the evaluation text rendered the same way the extraction step saw it
 #' (`dbGetEvals(html = FALSE)` then `dedupe_repeated_paragraphs()`). Filters to
-#' `statusCode == 5` (Batch scoring complete) unless `force = TRUE`.
+#' statusCode 1 (Completed) unless `force = TRUE`.
 #'
 #' Rows already flagged `locate_status = 'unlocated'` are still returned so a
 #' later run can retry them; `dbCompReanchorApply()` clears or re-sets the
@@ -659,20 +659,20 @@ db_fetch_review_reanchor <- function(conn, review_ids, force = FALSE) {
     collect()
 
   if (!force) {
-    if (nrow(filter(review_info, statusCode == 5)) == 0) {
+    if (nrow(filter(review_info, statusCode == ra_status[["completed"]])) == 0) {
       warning(
-        "No review assignments at statusCode 5 (Batch scoring complete) ",
+        "No review assignments at statusCode 1 (Completed) ",
         "among the given IDs. Use force = TRUE to reprocess."
       )
       return(NULL)
     }
-    not_ready <- review_info$review_id[review_info$statusCode != 5]
+    not_ready <- review_info$review_id[review_info$statusCode != ra_status[["completed"]]]
     if (length(not_ready) > 0) {
       warning(
-        length(not_ready), " review_assignment(s) skipped (statusCode != 5): ",
+        length(not_ready), " review_assignment(s) skipped (not completed): ",
         paste(not_ready, collapse = ", ")
       )
-      review_info <- filter(review_info, statusCode == 5)
+      review_info <- filter(review_info, statusCode == ra_status[["completed"]])
     }
   }
 
@@ -880,23 +880,26 @@ db_write_score_specificity <- function(conn, rid, competencies, commit = FALSE) 
 
 #' Record a submitted batch job and link review assignments
 #'
-#' Inserts a batch record, creates batch_review links, and updates
-#' review_assignment.statusCode for all submitted IDs.
-#' Used by both llm_comp_extract_batch_submit() and llm_comp_score_batch_submit().
+#' Inserts a batch record (mode 'batch' with its step), creates batch_review
+#' links, and moves the reviews to the step's submitted status (ra_submitted).
+#' The per-review outcome is filled in when the batch is processed
+#' (db_batch_outcome()).
 #'
 #' @param conn DB connection
 #' @param file_input_id File ID from llm_batch_upload()
 #' @param batch_id Batch ID from llm_batch_create()
 #' @param review_ids Integer vector of review_assignment IDs in this batch
-#' @param review_status statusCode to set on linked review_assignments
+#' @param step "extract", "resolve", "score" or "reanchor"
 #'
 #' @importFrom sqlife tbl_insert tbl_update
 #' @returns Inserted batch record data frame
-db_record_batch <- function(conn, file_input_id, batch_id, review_ids, review_status) {
+db_record_batch <- function(conn, file_input_id, batch_id, review_ids, step) {
   batch_info <- tbl_insert(
     data.frame(
       file_input_id = file_input_id,
       batch_id = batch_id,
+      mode = "batch",
+      step = step,
       statusCode = 1L,
       n_requests = length(review_ids)
     ),
@@ -911,13 +914,173 @@ db_record_batch <- function(conn, file_input_id, batch_id, review_ids, review_st
   tbl_update(
     data.frame(
       id = review_ids,
-      statusCode = review_status,
+      statusCode = ra_submitted[[step]],
       modified = format(Sys.time(), "%Y-%m-%d %H:%M:%S")
     ),
     conn, "review_assignment", returnData = FALSE, commit = TRUE
   )
 
   batch_info
+}
+
+#' Store the per-review outcome of a processed batch
+#'
+#' @param conn DB connection
+#' @param batch_id Internal batch ID (row id in the batch table)
+#' @param outcomes Data frame with id (review_assignment ID), statusCode,
+#'   tokens_in and tokens_out
+#'
+#' @import dplyr
+#' @importFrom sqlife tbl_update
+#' @returns Nothing
+db_batch_outcome <- function(conn, batch_id, outcomes) {
+  links <- tbl(conn, "batch_review") |>
+    filter(batch_id == local(batch_id)) |>
+    select(id, review_assignment_id) |>
+    collect()
+  upd <- inner_join(
+    links,
+    select(outcomes, review_assignment_id = id, statusCode, tokens_in, tokens_out),
+    by = "review_assignment_id"
+  ) |>
+    select(-review_assignment_id)
+  if (nrow(upd) > 0) {
+    tbl_update(upd, conn, "batch_review", returnData = FALSE, commit = FALSE)
+  }
+  invisible()
+}
+
+#' Record a live (synchronous) run like a processed batch
+#'
+#' Inserts a batch record with mode 'live', the step and statusCode 4
+#' (processed), and one batch_review row per attempt with its outcome, so live
+#' and batch attempts are counted the same way (db_step_attempts()).
+#'
+#' @param conn DB connection
+#' @param step "extract", "resolve", "score" or "reanchor"
+#' @param outcomes Data frame with review_id, statusCode, tokens_in and
+#'   tokens_out, one row per attempt
+#'
+#' @importFrom sqlife tbl_insert
+#' @returns Nothing
+db_record_live <- function(conn, step, outcomes) {
+  if (is.null(outcomes) || nrow(outcomes) == 0) return(invisible())
+  now <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  batch_info <- tbl_insert(
+    data.frame(
+      mode = "live",
+      step = step,
+      statusCode = 4L,
+      n_requests = nrow(outcomes),
+      checked = now,
+      finished = now,
+      tokens_in = sum(outcomes$tokens_in, na.rm = TRUE),
+      tokens_out = sum(outcomes$tokens_out, na.rm = TRUE)
+    ),
+    conn, "batch"
+  )
+  tbl_insert(
+    data.frame(
+      batch_id = batch_info$id,
+      review_assignment_id = outcomes$review_id,
+      statusCode = outcomes$statusCode,
+      tokens_in = outcomes$tokens_in,
+      tokens_out = outcomes$tokens_out
+    ),
+    conn, "batch_review", returnData = FALSE, commit = TRUE
+  )
+  invisible()
+}
+
+#' Number of tries of a step per review
+#'
+#' Counts the batch_review rows with an outcome (batch or live) for the step,
+#' since the review last went through an earlier step that starts the count
+#' over: conflict resolution counts since the last extraction / re-anchor,
+#' scoring since the last extraction / resolution / re-anchor. Batches that
+#' failed or were discarded have no outcome and don't count.
+#'
+#' @param conn DB connection
+#' @param review_ids Integer vector of review_assignment IDs
+#' @param step "extract", "resolve" or "score"
+#'
+#' @import dplyr
+#' @returns Integer vector of tries, in the order of review_ids
+db_step_attempts <- function(conn, review_ids, step) {
+  resets <- switch(step,
+    extract = character(0),
+    resolve = c("extract", "reanchor"),
+    score = c("extract", "resolve", "reanchor")
+  )
+  target <- step
+  rows <- tbl(conn, "batch_review") |>
+    filter(review_assignment_id %in% local(review_ids), !is.na(statusCode)) |>
+    inner_join(
+      tbl(conn, "batch") |> select(batch_id = id, step),
+      by = "batch_id"
+    ) |>
+    select(id, review_assignment_id, step) |>
+    collect()
+  counts <- rows |>
+    group_by(review_assignment_id) |>
+    summarise(
+      n = {
+        last_reset <- suppressWarnings(max(c(0L, id[step %in% resets])))
+        sum(step == target & id > last_reset)
+      },
+      .groups = "drop"
+    )
+  as.integer(coalesce(counts$n[match(review_ids, counts$review_assignment_id)], 0L))
+}
+
+#' Mark reviews that ran out of attempts
+#'
+#' Moves AI reviews still at a fixable status whose step has been tried
+#' max_attempts times to that step's "gave up" status: extraction failed /
+#' truncated -> -319, extraction conflict -> -329 (resolution tries),
+#' scoring failed / truncated -> -339.
+#'
+#' @param conn DB connection
+#' @param review_ids Integer vector of review_assignment IDs to check
+#' @param max_attempts Tries per step. Default = llm_max_attempts
+#' @param before_write Function called once before writing (e.g. a backup)
+#'
+#' @import dplyr
+#' @importFrom sqlife tbl_update
+#' @returns Number of reviews moved
+db_apply_attempt_limit <- function(
+  conn,
+  review_ids,
+  max_attempts = llm_max_attempts,
+  before_write = function() NULL
+) {
+  st <- ra_status
+  rules <- list(
+    list(from = st[c("extract_failed", "extract_truncated")], step = "extract",
+      to = st[["extract_gave_up"]]),
+    list(from = st["extract_conflict"], step = "resolve", to = st[["resolve_gave_up"]]),
+    list(from = st[c("score_failed", "score_truncated")], step = "score",
+      to = st[["score_gave_up"]])
+  )
+  n <- 0L
+  for (r in rules) {
+    ids <- tbl(conn, "review_assignment") |>
+      filter(id %in% local(review_ids), statusCode %in% local(unname(r$from))) |>
+      pull(id)
+    if (length(ids) == 0) next
+    done <- ids[db_step_attempts(conn, ids, r$step) >= max_attempts]
+    if (length(done) == 0) next
+    before_write()
+    tbl_update(
+      data.frame(
+        id = done, statusCode = r$to,
+        modified = format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+      ),
+      conn, "review_assignment", returnData = FALSE, commit = TRUE
+    )
+    n <- n + length(done)
+  }
+  n
 }
 
 # ─── Batch / review lookups ──────────────────────────────────────────────────
@@ -946,48 +1109,29 @@ db_review_batches <- function(conn, review_ids, open_only = FALSE) {
 
 #' Pipeline step of an unprocessed batch
 #'
-#' The batch table doesn't record the step, but until a batch is processed its
-#' reviews carry the "submitted" statusCode of that step: 1 extraction,
-#' 7 conflict resolution, 4 scoring.
-#'
 #' @param conn DB connection
 #' @param batch_id Internal batch ID (row id in the batch table)
 #'
 #' @import dplyr
-#' @returns "extract", "resolve" or "score", or NA if none of the batch's
-#'   reviews is at a submitted status (e.g. already processed)
+#' @returns The batch's step ("extract", "resolve", "score" or "reanchor"), or
+#'   NA if unknown or none of its reviews is still at that step's submitted
+#'   status (e.g. handled live meanwhile), i.e. nothing to process
 db_batch_step <- function(conn, batch_id) {
-  submitted_status <- c(extract = 1L, score = 4L, resolve = 7L)
-  st <- tbl(conn, "batch_review") |>
+  step <- tbl(conn, "batch") |>
+    filter(id == local(batch_id)) |>
+    pull(step)
+  if (length(step) != 1 || is.na(step)) return(NA_character_)
+  held <- tbl(conn, "batch_review") |>
     filter(batch_id == local(batch_id)) |>
     inner_join(
-      tbl(conn, "review_assignment") |> select(id, statusCode),
+      tbl(conn, "review_assignment") |>
+        filter(statusCode == local(ra_submitted[[step]])) |>
+        select(id),
       by = c("review_assignment_id" = "id")
     ) |>
-    distinct(statusCode) |>
-    pull(statusCode)
-  names(submitted_status)[submitted_status %in% st][1]
-}
-
-#' Number of extraction attempts per review
-#'
-#' Counts the batches each review was part of. Only meaningful for reviews
-#' that never got past extraction (e.g. statusCode -2), where every batch was
-#' an extraction batch. Live extraction runs are not counted.
-#'
-#' @param conn DB connection
-#' @param review_ids Integer vector of review_assignment IDs
-#'
-#' @import dplyr
-#' @returns Integer vector of attempts, in the order of review_ids
-db_extract_attempts <- function(conn, review_ids) {
-  attempts <- tbl(conn, "batch_review") |>
-    filter(review_assignment_id %in% local(review_ids)) |>
-    count(review_assignment_id) |>
-    collect()
-  as.integer(coalesce(
-    attempts$n[match(review_ids, attempts$review_assignment_id)], 0L
-  ))
+    count() |>
+    pull(n)
+  if (held == 0) NA_character_ else step
 }
 
 #' Review count per statusCode

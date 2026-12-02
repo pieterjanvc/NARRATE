@@ -266,6 +266,24 @@ llm_batch_create <- function(
   resp_body_json(resp)$id
 }
 
+#' Cancel a batch job
+#'
+#' @param batch_id API batch ID (batch.batch_id, not the internal row id)
+#' @param endpoint Default = llm_default_endpoint. Gateway base URL
+#' @param api_key API key. Default = HUIT_API_NARRATE env var
+#' @returns TRUE if the API accepted the cancel request
+llm_batch_cancel <- function(
+  batch_id,
+  endpoint = llm_default_endpoint,
+  api_key = Sys.getenv("HUIT_API_NARRATE")
+) {
+  resp <- llm_request(paste0("/batches/", batch_id, "/cancel"), endpoint, api_key) |>
+    req_method("POST") |>
+    req_error(is_error = ~FALSE) |>
+    req_perform()
+  resp_status(resp) == 200
+}
+
 #' Download and parse a batch output file
 #'
 #' @param file_output_id output_file_id from the completed batch status object
