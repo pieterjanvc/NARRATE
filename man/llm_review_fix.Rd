@@ -31,8 +31,8 @@ llm_review_fix(
 \item{model}{Limit to reviews by the AI reviewers of these models.
 Default = NULL}
 
-\item{status}{Statuses to handle, a subset of -311, -312, -313, -331,
--332. Default = all of them}
+\item{status}{Statuses to handle, a subset of -311, -312, -313, -314,
+-324, -331, -332, -334, -344. Default = all of them}
 
 \item{max_attempts}{Tries per step before a review gives up. Default =
 llm_max_attempts}
@@ -63,6 +63,11 @@ the statuses llm_batch_review() won't advance on its own:
 \item -311 extraction failed, -312 extraction truncated
 \item -313 extraction conflict
 \item -331 scoring failed, -332 scoring truncated
+\item -314, -324, -334, -344: in a batch that expired or failed. "live" and
+"batch" first save the results that came back (success, or an error
+status to fix with a next call) and reset the reviews that did not
+run to where their step started (e.g. 311); these are not fixed in
+the same call
 Every try counts (batch or live, the first included); a review whose step
 has been tried \code{max_attempts} times goes to that step's "gave up" status
 (-319, -329, -339) and is left for a human.

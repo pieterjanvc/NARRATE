@@ -12,7 +12,8 @@ pipeline_report(conn, scope)
 \item{scope}{Output of db_ai_review_scope()}
 }
 \value{
-Review count per rubric, model and statusCode, with description
+Review count per rubric, model, statusCode and (for unfinished
+reviews) last batch_id, with description
 }
 \description{
 Print the review status overview

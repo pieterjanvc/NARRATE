@@ -300,7 +300,8 @@ INSERT INTO "status_codes" ("table", "code", "description", "note") VALUES
   -- sync. Positive = success / progress, negative = issue, 0 = new; general
   -- -100..100, human +/-2xx, AI +/-3xx (tens digit = step: 1 extraction,
   -- 2 conflict resolution, 3 scoring, 4 re-anchor; last digit = outcome:
-  -- 0 submitted, 1 done / failed, 2 truncated, 3 conflict, 9 gave up)
+  -- 0 submitted, 1 done / failed, 2 truncated, 3 conflict, 4 batch expired /
+  -- failed - not processed yet, 9 gave up)
   ('review_assignment',     0, 'New', 'Assigned, not started'),
   ('review_assignment',     1, 'Completed', 'Human review submitted, or AI review scored'),
   ('review_assignment',    -1, 'Completed with flag', 'Human review submitted with a flag'),
@@ -310,14 +311,18 @@ INSERT INTO "status_codes" ("table", "code", "description", "note") VALUES
   ('review_assignment',  -311, 'Extraction failed', 'AI: extraction call or parse failed; fix with llm_review_fix()'),
   ('review_assignment',  -312, 'Extraction truncated', 'AI: extraction output hit max_output_tokens; fix with llm_review_fix()'),
   ('review_assignment',  -313, 'Extraction conflict', 'AI: rule-2 (one competency per quote) conflict found; fix with llm_review_fix()'),
+  ('review_assignment',  -314, 'Extraction batch expired', 'AI: extraction batch expired or failed; llm_review_fix() saves the result if one came back, else resets the step'),
   ('review_assignment',  -319, 'Extraction gave up', 'AI: extraction failed llm_max_attempts times; needs a human'),
   ('review_assignment',   320, 'Conflict resolution submitted', 'AI: conflict resolution batch open'),
+  ('review_assignment',  -324, 'Conflict resolution batch expired', 'AI: conflict resolution batch expired or failed; llm_review_fix() saves the result if one came back, else resets the step'),
   ('review_assignment',  -329, 'Conflict resolution gave up', 'AI: conflicts left after llm_max_attempts resolution tries; needs a human'),
   ('review_assignment',   330, 'Scoring submitted', 'AI: scoring batch open'),
   ('review_assignment',  -331, 'Scoring failed', 'AI: scoring call or parse failed; fix with llm_review_fix()'),
   ('review_assignment',  -332, 'Scoring truncated', 'AI: scoring output hit max_output_tokens; fix with llm_review_fix()'),
+  ('review_assignment',  -334, 'Scoring batch expired', 'AI: scoring batch expired or failed; llm_review_fix() saves the result if one came back, else resets the step'),
   ('review_assignment',  -339, 'Scoring gave up', 'AI: scoring failed llm_max_attempts times; needs a human'),
   ('review_assignment',   340, 'Re-anchor submitted', 'AI: re-anchor batch open (afterwards: completed, extracted or conflict)'),
+  ('review_assignment',  -344, 'Re-anchor batch expired', 'AI: re-anchor batch expired or failed; llm_review_fix() saves the result if one came back, else resets the step'),
   -- batch
   ('batch', -3, 'Cancelled',   NULL),
   ('batch', -2, 'Expired',     NULL),

@@ -15,6 +15,6 @@ TRUE if a monitor process for the batch is running
 \description{
 Monitors run on this machine and die with a reboot / shutdown, so use this
 to decide whether to relaunch one. Matches the notify_<batch_id>_\if{html}{\out{<stamp>}}.R
-script path batch_status_notify() starts Rscript with (Linux / macOS only,
-uses pgrep).
+script path batch_status_notify() starts Rscript with. Uses the ps package,
+so it works on Windows, Linux and macOS.
 }

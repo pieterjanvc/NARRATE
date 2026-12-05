@@ -813,7 +813,7 @@ llm_comp_reanchor_batch_submit <- function(
 batch_extract_process <- function(batch_id, conn) {
   batch_info <- llm_batch_status(batch_id, conn)
 
-  if (batch_info$statusCode != 3) {
+  if (!batch_has_results(batch_info)) {
     message("No results to process")
     return(batch_info)
   }
@@ -889,7 +889,7 @@ batch_extract_process <- function(batch_id, conn) {
 batch_resolve_process <- function(batch_id, conn) {
   batch_info <- llm_batch_status(batch_id, conn)
 
-  if (batch_info$statusCode != 3) {
+  if (!batch_has_results(batch_info)) {
     message("No results to process")
     return(batch_info)
   }
@@ -983,7 +983,7 @@ batch_resolve_process <- function(batch_id, conn) {
 batch_reanchor_process <- function(batch_id, conn) {
   batch_info <- llm_batch_status(batch_id, conn)
 
-  if (batch_info$statusCode != 3) {
+  if (!batch_has_results(batch_info)) {
     message("No results to process")
     return(batch_info)
   }
@@ -1059,7 +1059,7 @@ batch_reanchor_process <- function(batch_id, conn) {
 batch_score_process <- function(batch_id, conn) {
   batch_info <- llm_batch_status(batch_id, conn)
 
-  if (batch_info$statusCode != 3) {
+  if (!batch_has_results(batch_info)) {
     message("No results to process")
     return(batch_info)
   }

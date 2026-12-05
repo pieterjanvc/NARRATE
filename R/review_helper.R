@@ -1125,7 +1125,7 @@ db_batch_step <- function(conn, batch_id) {
     filter(batch_id == local(batch_id)) |>
     inner_join(
       tbl(conn, "review_assignment") |>
-        filter(statusCode == local(ra_submitted[[step]])) |>
+        filter(statusCode %in% local(c(ra_submitted[[step]], ra_expired[[step]]))) |>
         select(id),
       by = c("review_assignment_id" = "id")
     ) |>
@@ -1154,6 +1154,21 @@ db_review_progress <- function(conn, review_ids) {
 }
 
 # ─── Batch status and result parsing ─────────────────────────────────────────
+
+#' Does a batch have results to process?
+#'
+#' A completed batch (3) does, and so does one that failed (-1) or expired
+#' (-2) after part of its requests ran: the API keeps those responses in the
+#' output file. Requests missing from the file are requeued by
+#' llm_batch_review().
+#'
+#' @param batch_info One row of the batch table (e.g. from llm_batch_status())
+#'
+#' @returns TRUE or FALSE
+batch_has_results <- function(batch_info) {
+  batch_info$statusCode == 3 ||
+    (batch_info$statusCode %in% c(-1, -2) && !is.na(batch_info$file_output_id))
+}
 
 #' Check and update the status of a batch job
 #'
@@ -1204,9 +1219,13 @@ llm_batch_status <- function(
     statusCode = statusCode
   )
 
-  if (statusCode == 3 && !is.null(resp$completed_at)) {
+  # When the batch ended: completed, or cut off (expired / failed)
+  ended_at <- switch(as.character(statusCode),
+    "3" = resp$completed_at, "-2" = resp$expired_at, "-1" = resp$failed_at
+  )
+  if (!is.null(ended_at)) {
     batch_update$finished <- format(
-      as.POSIXct(resp$completed_at, origin = "1970-01-01"),
+      as.POSIXct(ended_at, origin = "1970-01-01"),
       "%Y-%m-%d %H:%M:%S"
     )
   }

@@ -6,7 +6,8 @@
 #   +/- 300 .. 399  AI review: tens digit = step (1 extraction, 2 conflict
 #                   resolution, 3 scoring, 4 re-anchor), last digit = outcome
 #                   (0 batch submitted, 1 done / failed, 2 truncated,
-#                   3 conflict, 9 gave up - needs a human)
+#                   3 conflict, 4 batch expired / failed - results not
+#                   processed yet, 9 gave up - needs a human)
 # The status_codes table holds the same codes with descriptions (seeded by
 # inst/narrate.sql, or dbMigrateReviewStatus() for an older database).
 
@@ -27,20 +28,26 @@ ra_status <- c(
   extract_failed = -311L,
   extract_truncated = -312L,
   extract_conflict = -313L,
+  extract_expired = -314L,
   extract_gave_up = -319L,
   resolve_submitted = 320L,
+  resolve_expired = -324L,
   resolve_gave_up = -329L,
   score_submitted = 330L,
   score_failed = -331L,
   score_truncated = -332L,
+  score_expired = -334L,
   score_gave_up = -339L,
-  reanchor_submitted = 340L
+  reanchor_submitted = 340L,
+  reanchor_expired = -344L
 )
 
-# AI issues llm_review_fix() can retry (block llm_batch_review(action = "run"))
+# AI issues llm_review_fix() handles (block llm_batch_review(action = "run")),
+# including reviews of a batch that expired or failed (saved / reset)
 ra_fixable <- ra_status[c(
-  "extract_failed", "extract_truncated", "extract_conflict",
-  "score_failed", "score_truncated"
+  "extract_failed", "extract_truncated", "extract_conflict", "extract_expired",
+  "resolve_expired", "score_failed", "score_truncated", "score_expired",
+  "reanchor_expired"
 )]
 
 # AI issues that ran out of attempts: need a human, never block a run
@@ -52,6 +59,16 @@ ra_submitted <- c(
   resolve = ra_status[["resolve_submitted"]],
   score = ra_status[["score_submitted"]],
   reanchor = ra_status[["reanchor_submitted"]]
+)
+
+# Status of a review held by a batch that expired or failed, per step.
+# llm_review_fix() saves the results that came back and resets the rest to
+# where their step started (ra_presubmit)
+ra_expired <- c(
+  extract = ra_status[["extract_expired"]],
+  resolve = ra_status[["resolve_expired"]],
+  score = ra_status[["score_expired"]],
+  reanchor = ra_status[["reanchor_expired"]]
 )
 
 # Status a step is submitted from: where a review returns to when its batch
@@ -85,14 +102,18 @@ ra_status_table <- data.frame(
     "Extraction failed",
     "Extraction truncated",
     "Extraction conflict",
+    "Extraction batch expired",
     "Extraction gave up",
     "Conflict resolution submitted",
+    "Conflict resolution batch expired",
     "Conflict resolution gave up",
     "Scoring submitted",
     "Scoring failed",
     "Scoring truncated",
+    "Scoring batch expired",
     "Scoring gave up",
-    "Re-anchor submitted"
+    "Re-anchor submitted",
+    "Re-anchor batch expired"
   ),
   note = c(
     "Assigned, not started",
@@ -104,14 +125,18 @@ ra_status_table <- data.frame(
     "AI: extraction call or parse failed; fix with llm_review_fix()",
     "AI: extraction output hit max_output_tokens; fix with llm_review_fix()",
     "AI: rule-2 (one competency per quote) conflict found; fix with llm_review_fix()",
+    "AI: extraction batch expired or failed; llm_review_fix() saves the result if one came back, else resets the step",
     "AI: extraction failed llm_max_attempts times; needs a human",
     "AI: conflict resolution batch open",
+    "AI: conflict resolution batch expired or failed; llm_review_fix() saves the result if one came back, else resets the step",
     "AI: conflicts left after llm_max_attempts resolution tries; needs a human",
     "AI: scoring batch open",
     "AI: scoring call or parse failed; fix with llm_review_fix()",
     "AI: scoring output hit max_output_tokens; fix with llm_review_fix()",
+    "AI: scoring batch expired or failed; llm_review_fix() saves the result if one came back, else resets the step",
     "AI: scoring failed llm_max_attempts times; needs a human",
-    "AI: re-anchor batch open (afterwards: completed, extracted or conflict)"
+    "AI: re-anchor batch open (afterwards: completed, extracted or conflict)",
+    "AI: re-anchor batch expired or failed; llm_review_fix() saves the result if one came back, else resets the step"
   ),
   stringsAsFactors = FALSE
 )
@@ -152,6 +177,7 @@ dbMigrateReviewStatus <- function(
   }
 
   db_backup_once(db_path, backup_dir, "status_migration")()
+
 
   ai <- "reviewer_id IN (SELECT id FROM reviewer WHERE human = 0)"
   human <- "reviewer_id IN (SELECT id FROM reviewer WHERE human = 1)"
@@ -194,4 +220,61 @@ dbMigrateReviewStatus <- function(
   })
   message("Migrated to the current review status codes: ", db_path)
   invisible(TRUE)
+}
+
+#' Summarise review progress per rubric and model
+#'
+#' Counts reviews by outcome, however they were run (batch or live), grouped
+#' by rubric_id and model:
+#'   - new: not started (0)
+#'   - in_progress: started, not finished (201, and the AI steps 310, 311,
+#'     320, 330, 340)
+#'   - completed: completed, with or without a flag (1, -1)
+#'   - failed: any other negative status: errors, expired batches and gave up
+#'     (see llm_review_fix())
+#'
+#' @param db_path Path to the SQLite database
+#' @param rubric_id Limit to these rubrics. Default = NULL (all)
+#' @param model Limit to the AI reviewers of these models. Default = NULL (all)
+#' @param human Also include human reviews (model = "human"). Default = FALSE
+#'
+#' @import dplyr
+#' @returns Data frame with rubric_id, model, total, new, in_progress,
+#'   completed, failed and pct_completed
+#' @export
+review_status <- function(db_path, rubric_id = NULL, model = NULL, human = FALSE) {
+  conn <- dbGetConn(db_path)
+  on.exit(dbFinish(conn))
+  # Arguments share their names with columns: copy them first
+  models <- if (!is.null(model)) c(model, if (human) "human")
+  rubrics <- rubric_id
+  with_human <- human
+
+  reviewers <- tbl(conn, "reviewer") |>
+    select(reviewer_id = id, human, model) |>
+    collect() |>
+    mutate(model = if_else(human == 1, "human", model))
+  if (!with_human) reviewers <- filter(reviewers, human == 0)
+  if (!is.null(models)) reviewers <- filter(reviewers, model %in% models)
+
+  reviews <- tbl(conn, "review_assignment") |>
+    filter(reviewer_id %in% local(reviewers$reviewer_id))
+  if (!is.null(rubrics)) reviews <- filter(reviews, rubric_id %in% local(rubrics))
+
+  done <- unname(ra_status[c("completed", "flagged")])
+  reviews |>
+    select(reviewer_id, rubric_id, statusCode) |>
+    collect() |>
+    inner_join(select(reviewers, reviewer_id, model), by = "reviewer_id") |>
+    group_by(rubric_id, model) |>
+    summarise(
+      total = n(),
+      new = sum(statusCode == ra_status[["new"]]),
+      in_progress = sum(statusCode > 0 & !statusCode %in% done),
+      completed = sum(statusCode %in% done),
+      failed = sum(statusCode < 0 & !statusCode %in% done),
+      .groups = "drop"
+    ) |>
+    mutate(pct_completed = round(100 * completed / total, 1)) |>
+    arrange(rubric_id, model)
 }

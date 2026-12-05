@@ -30,19 +30,23 @@
 #' Actions:
 #'   - "status" (default): refreshes the state of open batches from the API
 #'     and reports review counts, open batches and reviews needing a fix.
-#'     Processes and submits nothing.
+#'     Marks the reviews of batches that expired or failed (-314, -324, -334,
+#'     -344) but processes and submits nothing.
 #'   - "run": processes completed batches, then, if no batch is still open,
 #'     submits extraction for new reviews (statusCode 0) and scoring for
 #'     extracted ones (311). Stops with an error instead if any review in
-#'     scope needs a fix (-311, -312, -313, -331, -332; see llm_review_fix())
+#'     scope needs a fix (-311, -312, -313, -331, -332, or a batch expired:
+#'     -314, -324, -334, -344; see llm_review_fix())
 #'     - fix those first so they join the next batch rather than lag a whole
 #'     round behind.
 #'   - "force": like "run", but submits regardless of reviews needing a fix
 #'     (they stay where they are and can be fixed later).
 #'
-#' A batch that failed, expired or was cancelled / discarded sends its
-#' reviews back to the status they were submitted from (e.g. 310 -> 0), so
-#' the next "run" submits them again. Failed reviews are never resubmitted
+#' A batch that failed or expired marks its reviews "batch expired" (e.g.
+#' 330 -> -334); they block the next "run" like other fixes until
+#' llm_review_fix() saves the results that came back and resets the rest.
+#' Reviews of a cancelled / discarded batch go back to the status they were
+#' submitted from (e.g. 330 -> 311), so the next "run" submits them again. Failed reviews are never resubmitted
 #' automatically. Reviews whose step failed `max_attempts` times are moved to
 #' a "gave up" status (-319, -329, -339) for a human; they never block a run.
 #'
@@ -74,7 +78,8 @@
 #'
 #' @import dplyr
 #' @returns Invisibly, a list with:
-#'   - progress: review count per rubric, model and statusCode
+#'   - progress: review count per rubric, model, statusCode and (unfinished
+#'     reviews only) the last batch_id they were in
 #'   - open_batches: batches still open (statusCode 1-3)
 #'   - fixable: reviews needing a fix (see llm_review_fix())
 #'   - gave_up: reviews that ran out of tries and need a human
@@ -102,9 +107,30 @@ llm_batch_review <- function(
     n_processed <- 0L
 
     # ── 1. Open batches: refresh, process completed, drop failed ─────────────
-    for (bid in db_review_batches(conn, rids, open_only = TRUE)$id) {
-      st <- llm_batch_status(bid, conn)$statusCode
+    # Also batches that expired or failed: their reviews are marked "batch
+    # expired" (ra_expired); llm_review_fix() saves what came back
+    to_check <- tbl(conn, "batch") |>
+      filter(
+        id %in% local(db_review_batches(conn, rids)$id),
+        statusCode %in% c(1, 2, 3, -1, -2)
+      ) |>
+      pull(id) |>
+      sort()
+    for (bid in to_check) {
+      info <- llm_batch_status(bid, conn)
+      st <- info$statusCode
       step <- db_batch_step(conn, bid)
+
+      if (st < 0 && !is.na(step)) {
+        n_expired <- db_batch_mark_expired(conn, bid, step, before_write = backup)
+        if (n_expired > 0) {
+          pipeline_log(sprintf(
+            "Batch %d (%s) %s - %d reviews marked %d (%s)",
+            bid, step, if (st == -2) "expired" else "failed", n_expired,
+            ra_expired[[step]], "batch expired"
+          ))
+        }
+      }
 
       if (action == "status") next
 
@@ -131,7 +157,7 @@ llm_batch_review <- function(
     if (action != "status") {
       n_requeued <- db_requeue_stranded(conn, rids, before_write = backup)
       if (n_requeued > 0) {
-        pipeline_log(n_requeued, "reviews left without a batch result (failed, discarded or missing from the output) - requeued")
+        pipeline_log(n_requeued, "reviews left without a batch result (discarded batch, or missing from a completed one) - requeued")
       }
       n_gave_up <- db_apply_attempt_limit(conn, rids, max_attempts, before_write = backup)
       if (n_gave_up > 0) {
@@ -223,6 +249,11 @@ llm_batch_review <- function(
 #'   - -311 extraction failed, -312 extraction truncated
 #'   - -313 extraction conflict
 #'   - -331 scoring failed, -332 scoring truncated
+#'   - -314, -324, -334, -344: in a batch that expired or failed. "live" and
+#'     "batch" first save the results that came back (success, or an error
+#'     status to fix with a next call) and reset the reviews that did not
+#'     run to where their step started (e.g. 311); these are not fixed in
+#'     the same call
 #' Every try counts (batch or live, the first included); a review whose step
 #' has been tried `max_attempts` times goes to that step's "gave up" status
 #' (-319, -329, -339) and is left for a human.
@@ -242,8 +273,8 @@ llm_batch_review <- function(
 #' @param rubric_id Limit to reviews under these rubrics. Default = NULL
 #' @param model Limit to reviews by the AI reviewers of these models.
 #'   Default = NULL
-#' @param status Statuses to handle, a subset of -311, -312, -313, -331,
-#'   -332. Default = all of them
+#' @param status Statuses to handle, a subset of -311, -312, -313, -314,
+#'   -324, -331, -332, -334, -344. Default = all of them
 #' @param max_attempts Tries per step before a review gives up. Default =
 #'   llm_max_attempts
 #' @param max_output_tokens Output token cap for (re-)extraction and
@@ -316,8 +347,42 @@ llm_review_fix <- function(
       as.data.frame() |>
       print(row.names = FALSE)
 
-    if (mode == "list") return(invisible(todo))
+    expired <- todo$statusCode %in% ra_expired
+    if (mode == "list") {
+      if (any(expired)) {
+        pipeline_log(
+          sum(expired), "reviews are in an expired / failed batch: \"live\" or",
+          "\"batch\" first saves the results that came back and resets the rest"
+        )
+      }
+      return(invisible(todo))
+    }
     backup()
+
+    # Expired / failed batches: save what came back, reset what did not run.
+    # Reviews that ran but failed are left for the next llm_review_fix() call
+    if (any(expired)) {
+      salvaged <- lapply(sort(unique(todo$batch_id[expired])), function(bid) {
+        db_batch_salvage(conn, bid)
+      }) |>
+        bind_rows()
+      cat("\nExpired / failed batches:\n")
+      print(salvaged, row.names = FALSE)
+      if (sum(salvaged$failed) > 0) {
+        pipeline_log(
+          sum(salvaged$failed), "reviews ran but failed and now have an error",
+          "status - fix them with another", pipeline_fix_call(review_ids, rubric_id, model, mode)
+        )
+      }
+      if (sum(salvaged$reset) > 0) {
+        pipeline_log(
+          sum(salvaged$reset), "reviews did not run and are back where their step",
+          "started (e.g. 311) - llm_batch_review(action = \"run\") submits them"
+        )
+      }
+      todo <- todo[!expired, ]
+      if (nrow(todo) == 0) return(invisible(todo))
+    }
 
     if (mode == "live") {
       res <- lapply(unique(todo$model), function(m) {
@@ -373,9 +438,10 @@ llm_review_fix <- function(
 #'
 #' Cancels the batch on the API (if it is still running), marks it cancelled
 #' (-3) locally with a note, stops its PushOver monitor and sends its reviews
-#' back to the status they were submitted from (e.g. 7 -> 6), so they can be
-#' handled another way, e.g. live with llm_review_fix(). Results of a batch
-#' that already completed but was not processed yet are ignored.
+#' back to the status they were submitted from (e.g. 330 -> 311), so they can
+#' be handled another way. To run them live straight away, use
+#' llm_batch_run_live(cancel_running = TRUE) instead. Results of a batch that
+#' already completed but was not processed yet are ignored.
 #'
 #' @param db_path Path to the SQLite database
 #' @param batch_id Internal batch ID (row id in the batch table)
@@ -402,25 +468,165 @@ llm_batch_discard <- function(
       stop("Batch ", bid, " is not open (statusCode ", info$statusCode, ")")
     }
 
-    if (info$statusCode %in% c(1, 2)) {
-      ok <- llm_batch_cancel(info$batch_id)
-      pipeline_log(sprintf(
-        "Batch %d: %s", bid,
-        if (ok) "cancelled on the API" else "API cancel failed - discarding locally anyway"
-      ))
-    }
-
     db_backup_once(db_path, backup_dir, "batch_discard")()
-    db_batch_close(conn, bid, statusCode = -3L, note = "discarded")
-    if (batch_monitor_stop(bid)) pipeline_log(sprintf("Batch %d: PushOver monitor stopped", bid))
-
-    batch_rids <- tbl(conn, "batch_review") |>
-      filter(batch_id == local(bid)) |>
-      pull(review_assignment_id)
-    n <- db_requeue_stranded(conn, batch_rids)
+    n <- db_batch_discard(conn, info, note = "discarded")
     pipeline_log(sprintf("Batch %d discarded, %d reviews sent back", bid, n))
     invisible(n)
   })
+}
+
+#' Discard an open batch (shared by llm_batch_discard() and
+#' llm_batch_run_live())
+#'
+#' Cancels the batch on the API if it is still running, closes it locally
+#' (-3) with a note, stops its PushOver monitor and sends its reviews back to
+#' the status their step was submitted from.
+#'
+#' @param conn DB connection
+#' @param info The batch's row (from llm_batch_status())
+#' @param note Note stored with the batch
+#'
+#' @import dplyr
+#' @returns Number of reviews sent back
+db_batch_discard <- function(conn, info, note) {
+  bid <- info$id
+  if (info$statusCode %in% c(1, 2)) {
+    ok <- llm_batch_cancel(info$batch_id)
+    pipeline_log(sprintf(
+      "Batch %d: %s", bid,
+      if (ok) "cancelled on the API" else "API cancel failed - discarding locally anyway"
+    ))
+  }
+  db_batch_close(conn, bid, statusCode = -3L, note = note)
+  if (batch_monitor_stop(bid)) pipeline_log(sprintf("Batch %d: PushOver monitor stopped", bid))
+
+  batch_rids <- tbl(conn, "batch_review") |>
+    filter(batch_id == local(bid)) |>
+    pull(review_assignment_id)
+  db_requeue_stranded(conn, batch_rids)
+}
+
+#' Run a batch live instead
+#'
+#' Takes the reviews of a batch that have not got a result from it and runs
+#' them live (llm_comp_live_finish()): each goes from where the batch's step
+#' started all the way to scored, e.g. a scoring batch's reviews only get
+#' scored, an extraction batch's reviews get extracted, resolved if needed
+#' and scored. What happens first depends on the batch (its status is
+#' refreshed from the API):
+#'   - submitted / in progress (1, 2): refuses, unless `cancel_running =
+#'     TRUE`: then it is cancelled on the API and discarded like
+#'     llm_batch_discard() (requests that finished before the cancel are run
+#'     again live)
+#'   - completed, not processed yet (3): refuses, its results are there:
+#'     process them with llm_batch_review(action = "run")
+#'   - expired / failed (-2, -1): first saves the results that came back,
+#'     like llm_review_fix() does
+#'   - processed or discarded (4, -3): nothing to do first
+#' Then every review of the batch that is back where its step started (e.g.
+#' 311 for a scoring batch) and has not been in a later batch is run live.
+#' Reviews that ran in the batch but failed are left for llm_review_fix().
+#'
+#' @param db_path Path to the SQLite database
+#' @param batch_id Internal batch ID (row id in the batch table)
+#' @param cancel_running Cancel the batch if it is still running. Default =
+#'   FALSE
+#' @param max_attempts Tries per step before a review gives up. Default =
+#'   llm_max_attempts
+#' @param max_output_tokens Output token cap for extraction and scoring.
+#'   Default = 8000
+#' @param backup_dir Directory for the database backup made before the first
+#'   write. Default = "backup" next to the database
+#'
+#' @import dplyr
+#' @returns Invisibly, the reviews run live (id, model, statusCode before,
+#'   new_statusCode)
+#' @export
+llm_batch_run_live <- function(
+  db_path,
+  batch_id,
+  cancel_running = FALSE,
+  max_attempts = llm_max_attempts,
+  max_output_tokens = 8000L,
+  backup_dir = file.path(dirname(db_path), "backup")
+) {
+  llm_api_key_init()
+
+  res <- with_narrate_db(db_path, "llm_batch_run_live()", function(conn) {
+    bid <- as.integer(batch_id)
+    row <- tbl(conn, "batch") |> filter(id == local(bid)) |> collect()
+    if (nrow(row) != 1) stop("Batch ", bid, " not found")
+    if (row$mode != "batch") stop("Batch ", bid, " is already a live run")
+    step <- row$step
+    if (is.na(step) || !step %in% names(ra_presubmit)) {
+      stop("Batch ", bid, " has no known step")
+    }
+    backup <- db_backup_once(db_path, backup_dir, "batch_run_live")
+
+    info <- llm_batch_status(bid, conn)
+    st <- info$statusCode
+    if (st %in% c(1, 2)) {
+      if (!cancel_running) {
+        stop(
+          "Batch ", bid, " is still running. Wait for it to finish, or use ",
+          "cancel_running = TRUE to cancel it and run it live",
+          call. = FALSE
+        )
+      }
+      backup()
+      db_batch_discard(conn, info, note = "cancelled - run live")
+    } else if (st == 3) {
+      stop(
+        "Batch ", bid, " has completed and its results are waiting: process ",
+        "them with llm_batch_review(action = \"run\") instead",
+        call. = FALSE
+      )
+    } else if (st %in% c(-1, -2)) {
+      backup()
+      salvaged <- db_batch_salvage(conn, bid)
+      pipeline_log(sprintf(
+        "Batch %d (%s) %s: %d saved, %d failed, %d did not run",
+        bid, step, if (st == -2) "expired" else "failed",
+        salvaged$saved, salvaged$failed, salvaged$reset
+      ))
+    }
+
+    # Reviews of this batch back where its step started, not in a later batch
+    rids <- tbl(conn, "batch_review") |>
+      filter(batch_id == local(bid)) |>
+      pull(review_assignment_id)
+    todo <- db_ai_review_scope(conn, rids) |>
+      filter(statusCode == ra_presubmit[[step]])
+    todo <- todo[db_last_batch(conn, todo$id) == bid, ]
+    if (nrow(todo) == 0) {
+      pipeline_log(sprintf("Batch %d: no reviews left to run", bid))
+      return(todo)
+    }
+
+    pipeline_log(sprintf("Batch %d (%s): running %d reviews live", bid, step, nrow(todo)))
+    backup()
+    for (m in unique(todo$model)) {
+      llm_comp_live_finish(
+        conn, todo$id[todo$model == m],
+        model = m, max_output_tokens = max_output_tokens,
+        max_attempts = max_attempts
+      )
+    }
+    db_apply_attempt_limit(conn, todo$id, max_attempts)
+
+    now <- db_ai_review_scope(conn, todo$id)
+    todo$new_statusCode <- now$statusCode[match(todo$id, now$id)]
+    codes <- status_codes(conn, "review_assignment") |>
+      select(new_statusCode = code, description)
+    cat("\nAfter the live run:\n")
+    todo |>
+      count(statusCode, new_statusCode) |>
+      left_join(codes, by = "new_statusCode") |>
+      as.data.frame() |>
+      print(row.names = FALSE)
+    todo
+  })
+  invisible(res)
 }
 
 # ─── Internal helpers ─────────────────────────────────────────────────────────
@@ -538,6 +744,68 @@ db_last_batch <- function(conn, review_ids) {
   as.integer(last$batch_id[match(review_ids, last$review_assignment_id)])
 }
 
+#' Save what came back from an expired or failed batch
+#'
+#' Processes the batch's output file, if it has one, like a completed batch:
+#' each review that ran gets the step's success status, or an error status
+#' (e.g. -331, -332) to fix with a next llm_review_fix() call. Reviews that
+#' did not run go back to the status their step was submitted from
+#' (ra_presubmit, e.g. -334 -> 311): nothing went wrong with them. The batch
+#' is then closed (statusCode 4) with a note.
+#'
+#' @param conn DB connection
+#' @param batch_id Internal batch ID (row id in the batch table)
+#'
+#' @import dplyr
+#' @importFrom sqlife tbl_update
+#' @returns Data frame (one row): batch_id, step, saved, failed, reset
+db_batch_salvage <- function(conn, batch_id) {
+  info <- llm_batch_status(batch_id, conn)
+  step <- db_batch_step(conn, batch_id)
+  what <- if (info$statusCode == -2) "expired" else "failed"
+  # Only the reviews still waiting on this batch (not those handled since)
+  held <- tbl(conn, "batch_review") |>
+    filter(batch_id == local(batch_id)) |>
+    select(id = review_assignment_id) |>
+    inner_join(
+      tbl(conn, "review_assignment") |>
+        filter(statusCode %in% local(unname(c(ra_submitted, ra_expired)))) |>
+        select(id),
+      by = "id"
+    ) |>
+    pull(id)
+
+  if (!is.na(step) && batch_has_results(info)) batch_process(batch_id, conn)
+
+  now <- tbl(conn, "review_assignment") |>
+    filter(id %in% local(held)) |>
+    select(id, statusCode) |>
+    collect()
+  reset <- now$id[now$statusCode %in% ra_expired]
+  if (length(reset) > 0) {
+    reset_step <- names(ra_expired)[match(now$statusCode[now$id %in% reset], ra_expired)]
+    tbl_update(
+      data.frame(
+        id = now$id[now$id %in% reset],
+        statusCode = unname(ra_presubmit[reset_step]),
+        modified = format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+      ),
+      conn, "review_assignment", returnData = FALSE, commit = TRUE
+    )
+  }
+  ran <- now[!now$id %in% reset, ]
+  out <- data.frame(
+    batch_id = batch_id, step = step,
+    saved = sum(ran$statusCode > 0), failed = sum(ran$statusCode < 0),
+    reset = length(reset)
+  )
+  db_batch_close(conn, batch_id, statusCode = 4L, note = sprintf(
+    "%s - %d saved, %d failed, %d did not run (reset)",
+    what, out$saved, out$failed, out$reset
+  ))
+  out
+}
+
 #' Close a batch locally
 #'
 #' @param conn DB connection
@@ -553,6 +821,46 @@ db_batch_close <- function(conn, batch_id, statusCode, note) {
     conn, "batch", returnData = FALSE, commit = TRUE
   )
   invisible()
+}
+
+#' Mark the reviews of an expired or failed batch
+#'
+#' Reviews still at the step's submitted status (ra_submitted) go to its
+#' "batch expired" status (ra_expired: -314, -324, -334, -344), so they no
+#' longer look like they are waiting on an open batch. llm_batch_review("run")
+#' then saves the results that did come back and requeues the rest.
+#'
+#' @param conn DB connection
+#' @param batch_id Internal batch ID (row id in the batch table)
+#' @param step The batch's step (extract / resolve / score / reanchor)
+#' @param before_write Called once before the first write (e.g. a backup)
+#'
+#' @import dplyr
+#' @importFrom sqlife tbl_update
+#' @returns Number of reviews marked
+db_batch_mark_expired <- function(conn, batch_id, step, before_write = function() NULL) {
+  held <- tbl(conn, "batch_review") |>
+    filter(batch_id == local(batch_id)) |>
+    select(id = review_assignment_id) |>
+    inner_join(
+      tbl(conn, "review_assignment") |>
+        filter(statusCode == local(ra_submitted[[step]])) |>
+        select(id),
+      by = "id"
+    ) |>
+    pull(id)
+  if (length(held) == 0) return(0L)
+
+  before_write()
+  tbl_update(
+    data.frame(
+      id = held,
+      statusCode = ra_expired[[step]],
+      modified = format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+    ),
+    conn, "review_assignment", returnData = FALSE, commit = TRUE
+  )
+  length(held)
 }
 
 #' Send reviews stranded by a closed batch back to their pre-submit status
@@ -606,22 +914,66 @@ db_requeue_stranded <- function(conn, review_ids, before_write = function() NULL
 #' @param scope Output of db_ai_review_scope()
 #'
 #' @import dplyr
-#' @returns Review count per rubric, model and statusCode, with description
+#' @returns Review count per rubric, model, statusCode and (for unfinished
+#'   reviews) last batch_id, with description
 pipeline_report <- function(conn, scope) {
   codes <- status_codes(conn, "review_assignment") |>
     select(statusCode = code, description)
+  # Unfinished reviews are split by the last batch they were in (batch or
+  # live); completed ones stay one row
+  done <- scope$statusCode %in% ra_status[c("completed", "flagged")]
+  scope$batch_id <- NA_integer_
+  scope$batch_id[!done] <- db_last_batch(conn, scope$id[!done])
   progress <- scope |>
-    count(rubric_id, model, statusCode) |>
+    count(rubric_id, model, statusCode, batch_id) |>
     left_join(codes, by = "statusCode") |>
-    arrange(rubric_id, model, statusCode)
+    arrange(rubric_id, model, statusCode, batch_id)
 
   cat("\nReview status (", nrow(scope), " AI reviews):\n", sep = "")
   print(as.data.frame(progress), row.names = FALSE)
 
-  open_batches <- db_review_batches(conn, scope$id, open_only = TRUE)
-  if (nrow(open_batches) > 0) {
-    cat("\nOpen batches (1 = submitted, 2 = in progress, 3 = completed):\n")
-    print(as.data.frame(open_batches), row.names = FALSE)
+  # Batches still open, plus closed ones (failed / expired / cancelled) whose
+  # reviews are still waiting on them (llm_review_fix() saves / resets those)
+  held <- scope |>
+    filter(statusCode %in% unname(c(ra_submitted, ra_expired))) |>
+    pull(id)
+  held_by_batch <- tbl(conn, "batch_review") |>
+    filter(review_assignment_id %in% local(held)) |>
+    group_by(review_assignment_id) |>
+    summarise(id = max(batch_id, na.rm = TRUE), .groups = "drop") |>
+    count(id, name = "n_held") |>
+    collect()
+  batch_codes <- status_codes(conn, "batch") |>
+    select(statusCode = code, status = description)
+  batches <- tbl(conn, "batch") |>
+    filter(id %in% local(db_review_batches(conn, scope$id)$id)) |>
+    select(id, step, created, checked, finished, statusCode, n_requests, file_output_id) |>
+    collect() |>
+    left_join(held_by_batch, by = "id") |>
+    mutate(n_held = coalesce(n_held, 0L)) |>
+    filter(statusCode %in% c(1, 2, 3) | (statusCode %in% c(-1, -2) & n_held > 0)) |>
+    left_join(batch_codes, by = "statusCode") |>
+    relocate(status, .after = statusCode) |>
+    arrange(id)
+
+  if (nrow(batches) > 0) {
+    cat("\nBatches (open, or expired / failed and not processed yet):\n")
+    print(as.data.frame(select(batches, -file_output_id)), row.names = FALSE)
+    closed <- filter(batches, !statusCode %in% c(1, 2, 3))
+    for (i in seq_len(nrow(closed))) {
+      salvage <- closed$statusCode[i] %in% c(-1, -2) && !is.na(closed$file_output_id[i])
+      pipeline_log(sprintf(
+        "Batch %d (%s, created %s) %s on %s - %d reviews waiting; %s",
+        closed$id[i], closed$step[i], closed$created[i],
+        tolower(closed$status[i]), coalesce(closed$finished[i], closed$checked[i]),
+        closed$n_held[i],
+        if (salvage) {
+          "llm_review_fix() (\"live\" or \"batch\") saves the results that came back and resets the rest"
+        } else {
+          "nothing came back (no output file); llm_review_fix() (\"live\" or \"batch\") resets them"
+        }
+      ))
+    }
   }
   progress
 }

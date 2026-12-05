@@ -47,7 +47,8 @@ right before its first write. Default = "backup" next to the database}
 \value{
 Invisibly, a list with:
 \itemize{
-\item progress: review count per rubric, model and statusCode
+\item progress: review count per rubric, model, statusCode and (unfinished
+reviews only) the last batch_id they were in
 \item open_batches: batches still open (statusCode 1-3)
 \item fixable: reviews needing a fix (see llm_review_fix())
 \item gave_up: reviews that ran out of tries and need a human
@@ -64,11 +65,13 @@ Actions:
 \itemize{
 \item "status" (default): refreshes the state of open batches from the API
 and reports review counts, open batches and reviews needing a fix.
-Processes and submits nothing.
+Marks the reviews of batches that expired or failed (-314, -324, -334,
+-344) but processes and submits nothing.
 \item "run": processes completed batches, then, if no batch is still open,
 submits extraction for new reviews (statusCode 0) and scoring for
 extracted ones (311). Stops with an error instead if any review in
-scope needs a fix (-311, -312, -313, -331, -332; see llm_review_fix())
+scope needs a fix (-311, -312, -313, -331, -332, or a batch expired:
+-314, -324, -334, -344; see llm_review_fix())
 \itemize{
 \item fix those first so they join the next batch rather than lag a whole
 round behind.
@@ -77,9 +80,11 @@ round behind.
 (they stay where they are and can be fixed later).
 }
 
-A batch that failed, expired or was cancelled / discarded sends its
-reviews back to the status they were submitted from (e.g. 310 -> 0), so
-the next "run" submits them again. Failed reviews are never resubmitted
+A batch that failed or expired marks its reviews "batch expired" (e.g.
+330 -> -334); they block the next "run" like other fixes until
+llm_review_fix() saves the results that came back and resets the rest.
+Reviews of a cancelled / discarded batch go back to the status they were
+submitted from (e.g. 330 -> 311), so the next "run" submits them again. Failed reviews are never resubmitted
 automatically. Reviews whose step failed \code{max_attempts} times are moved to
 a "gave up" status (-319, -329, -339) for a human; they never block a run.
 

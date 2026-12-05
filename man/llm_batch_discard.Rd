@@ -24,7 +24,8 @@ Invisibly, the number of reviews sent back
 \description{
 Cancels the batch on the API (if it is still running), marks it cancelled
 (-3) locally with a note, stops its PushOver monitor and sends its reviews
-back to the status they were submitted from (e.g. 7 -> 6), so they can be
-handled another way, e.g. live with llm_review_fix(). Results of a batch
-that already completed but was not processed yet are ignored.
+back to the status they were submitted from (e.g. 330 -> 311), so they can
+be handled another way. To run them live straight away, use
+llm_batch_run_live(cancel_running = TRUE) instead. Results of a batch that
+already completed but was not processed yet are ignored.
 }
