@@ -47,6 +47,7 @@ copy_tables <- c(
   "rotation",
   "evaluation",
   "question",
+  "import",
   "answer",
   "reviewer",
   "prompt",

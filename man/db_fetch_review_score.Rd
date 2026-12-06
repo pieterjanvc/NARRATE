@@ -17,7 +17,7 @@ db_fetch_review_score(conn, review_ids, force = FALSE)
 Data frame with columns review_id, prompt, or NULL if nothing to process
 }
 \description{
-Joins review_assignment with the scoring prompt. Filters to statusCode == 3
+Joins review_assignment with the scoring prompt. Filters to statusCode 311
 (extraction complete) unless force = TRUE.
 Used by both llm_comp_score_run() and llm_comp_score_batch_submit().
 }

@@ -9,7 +9,7 @@ llm_comp_resolve_run(
   review_ids,
   model = llm_default_model,
   endpoint = llm_default_endpoint,
-  max_attempts = 2,
+  max_attempts = llm_max_attempts,
   verbose = FALSE
 )
 }
@@ -22,21 +22,23 @@ llm_comp_resolve_run(
 
 \item{endpoint}{Gateway base URL. Default = llm_default_endpoint}
 
-\item{max_attempts}{Maximum resolve attempts per review before giving up. Default = 2}
+\item{max_attempts}{Resolution tries per review, in total. Default =
+llm_max_attempts}
 
 \item{verbose}{Print progress messages. Default = FALSE}
 }
 \value{
 Data frame summarising results per review_id (review_id,
 statusCode, attempts, tokens_in, tokens_out), or NULL if none of the
-given IDs are at statusCode 6
+given IDs are at -313
 }
 \description{
-For each review currently at statusCode 6 (Extraction conflict pending),
-builds a resolve prompt from its conflicting quotes (build_resolve_conflicts()),
-asks the LLM to pick one winning competency per conflict (or discard),
-applies the answer via dbCompConflictResolve(), and re-checks. Retries up
-to max_attempts times before giving up and marking the review -4
-(Extraction conflict unresolved) for human review. Review_assignment IDs
-not currently at statusCode 6 are skipped. No batch equivalent yet.
+For each review at extract_conflict (-313), builds a resolve prompt from its
+conflicting quotes (build_resolve_conflicts()), asks the LLM to pick one
+winning competency per conflict (or discard), applies the answer via
+dbCompConflictResolve(), and re-checks. Tries again while conflicts remain,
+until the review has had max_attempts resolution tries in total (earlier
+batch or live tries included, see db_step_attempts()); it is then left at
+resolve_gave_up (-329) for human review. Every try is recorded as a live
+run (db_record_live()). Reviews not at -313 are skipped.
 }

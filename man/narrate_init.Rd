@@ -7,6 +7,7 @@
 narrate_init(
   path,
   dataset,
+  extract_date = NULL,
   default_ai = llm_default_model,
   default_reviewers = c("TK", "AW", "KM", "test"),
   n_assigned = 3,
@@ -14,13 +15,20 @@ narrate_init(
   seed = 1,
   redactedOnly = TRUE,
   force_overwrite = FALSE,
-  verbose = TRUE
+  verbose = TRUE,
+  ...
 )
 }
 \arguments{
 \item{path}{Path to the (new) NARRATE SQLite database}
 
-\item{dataset}{Path to the .xlsx file with the combined evaluation data}
+\item{dataset}{Path(s) to the .xlsx file(s) with the combined evaluation
+data. Multiple datasets are combined, keeping only unique data (see
+\code{\link[=dbImportEvaluations]{dbImportEvaluations()}})}
+
+\item{extract_date}{(Default = NULL) Extract date of each dataset, used to
+derive birth years from ages. NULL takes it from the file name; see
+\code{\link[=dbImportEvaluations]{dbImportEvaluations()}}}
 
 \item{default_ai}{(Default = llm_default_model) Model name used to create the
 default AI reviewer}
@@ -47,6 +55,9 @@ are inserted into the database; the version with identifiers is omitted}
 folder with a timestamp appended before a new one is created}
 
 \item{verbose}{(Default = TRUE) Show messages with the steps in the process}
+
+\item{...}{Conflict decisions passed on to \code{\link[=dbImportEvaluations]{dbImportEvaluations()}}, e.g.
+\code{evaluator_conflict = "update"}}
 }
 \value{
 A list with the AI and human reviewer records, the rubric id,

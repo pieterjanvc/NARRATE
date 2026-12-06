@@ -15,8 +15,8 @@ if (!file.exists(dbInfo)) {
   devtools::load_all()
 }
 
-# AI-completed status codes for review_assignment (statusCode %in% c(-1, 2, 5))
-ai_complete_codes <- c(-1L, 2L, 5L)
+# Completed status codes for review_assignment (see ra_status)
+ai_complete_codes <- ra_status[c("flagged", "completed")]
 
 ui <- page_fluid(
   theme = bs_theme(preset = "journal"),

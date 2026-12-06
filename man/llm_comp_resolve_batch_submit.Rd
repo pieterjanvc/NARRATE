@@ -27,7 +27,7 @@ llm_comp_resolve_batch_submit(
 
 \item{verbose}{Print progress messages. Default = FALSE}
 
-\item{force}{Resubmit even if not at statusCode 6. Default = FALSE}
+\item{force}{Resubmit even if not at statusCode -313. Default = FALSE}
 }
 \value{
 Inserted batch record data frame
@@ -35,10 +35,10 @@ Inserted batch record data frame
 \description{
 Batch equivalent of llm_comp_resolve_run(), for when conflict volume is too
 high to resolve one-by-one in real time. For each review currently at
-statusCode 6 (Extraction conflict pending), builds a resolve request from
+statusCode -313 (Extraction conflict), builds a resolve request from
 its current conflicts (dbCompExtractionCheckConflicts() +
 build_resolve_conflicts()) and the per-rubric resolve prompt
 (prompt_generate_resolve()), uploads them as one batch, and records it.
-Submitted reviews move to statusCode 7 (Conflict resolve batch submitted);
+Submitted reviews move to statusCode 320 (Conflict resolution submitted);
 batch_resolve_process() applies the results.
 }

@@ -22,7 +22,7 @@ conflicts are dropped. NULL if there is nothing to process.
 \description{
 Joins review_assignment with rubric_id and, for each review, re-runs
 dbCompExtractionCheckConflicts() to get its current rule-2 conflicts.
-Filters to statusCode == 6 (Extraction conflict pending) unless force = TRUE.
+Filters to statusCode -313 (Extraction conflict) unless force = TRUE.
 Used by llm_comp_resolve_batch_submit() (the live path keeps this logic
 inline in llm_comp_resolve_run()).
 }

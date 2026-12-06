@@ -24,12 +24,12 @@ llm_comp_score_run(
 \item{endpoint}{Gateway base URL. Default = llm_default_endpoint}
 
 \item{max_output_tokens}{Output token cap, reasoning tokens included.
-Default = 4000. Raise it to rerun reviews left at statusCode -6
-(scoring truncated), together with force = TRUE.}
+Default = 4000. Raise it to rerun truncated reviews (-332), together
+with force = TRUE.}
 
 \item{verbose}{Print progress messages. Default = FALSE}
 
-\item{force}{Reprocess even if statusCode != 3. Default = FALSE}
+\item{force}{Reprocess even if not extracted (statusCode 311). Default = FALSE}
 }
 \value{
 Data frame summarising results per review_id

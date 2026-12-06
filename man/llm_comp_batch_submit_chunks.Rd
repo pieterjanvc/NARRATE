@@ -13,7 +13,8 @@ llm_comp_batch_submit_chunks(
   force = FALSE,
   notify = FALSE,
   notify_max_wait = 26 * 3600,
-  verbose = TRUE
+  verbose = TRUE,
+  ...
 )
 }
 \arguments{
@@ -36,6 +37,9 @@ Default = FALSE}
 Default = 26 hours (batches have a 24h completion window)}
 
 \item{verbose}{Print progress messages. Default = TRUE}
+
+\item{...}{Passed on to the submit function (e.g. max_output_tokens for
+extract / score)}
 }
 \value{
 Inserted batch records, one row per submitted batch (zero rows if

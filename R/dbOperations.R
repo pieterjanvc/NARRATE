@@ -1,269 +1,47 @@
 #' Parse data from a combined format and insert it into the database
 #'
+#' Deprecated: use [dbImportEvaluations()], which can add data to an existing
+#' database without duplicating it. This wrapper creates the database if
+#' needed and imports `combined_data` with it.
+#'
 #' @param combined_data Dataframe of the original data
 #' @param dbPath Path to a (new) NARRATE database
 #' @param redactedOnly (Default = FALSE) If TRUE, only redacted evlaluations are
 #' put into the database the version with identifiers is omitted
+#' @param extract_date (Default = NA) Extract date of the data, used to derive
+#' birth years from ages. NA skips this
+#' @param ... Other arguments passed on to [dbImportEvaluations()]
 #'
-#' @import dplyr
-#' @import RSQLite
 #' @import sqlife
-#' @importFrom stringr str_replace_all
 #'
 #' @returns TRUE if success
 #' @export
 #'
-dbAddEvaluations <- function(combined_data, dbPath, redactedOnly = F) {
-  # Lowercase for all columnnames
-  colnames(combined_data) <- str_replace_all(
-    tolower(colnames(combined_data)),
-    "\\s+",
-    "_"
-  )
-  # Edit data types
-  combined_data <- lapply(combined_data, function(x) {
-    if (class(x)[1] == "numeric") {
-      as.integer(x)
-    } else {
-      as.character(x)
-    }
-  }) |>
-    as.data.frame() |>
-    rename(original_evaluator_id = evaluator_id)
+dbAddEvaluations <- function(
+  combined_data,
+  dbPath,
+  redactedOnly = F,
+  extract_date = NA,
+  ...
+) {
+  .Deprecated("dbImportEvaluations")
 
-  data <- combined_data
-
-  # Create / access the database
-  schema <- system.file("extdata", "narrate.sql", package = "NARRATE")
-
-  if (schema == "") {
+  if (pkgload::is_dev_package("NARRATE")) {
     schema <- "inst/narrate.sql"
+  } else {
+    schema <- system.file("narrate.sql", package = "NARRATE")
   }
+  dbSetup(dbPath, schema)
 
-  result <- dbSetup(dbPath, schema, validateSchema = T)
-  conn <- dbGetConn(dbPath)
-
-  # --- Insert student data
-  student <- data |>
-    select(
-      learner_anon_id,
-      pce_assign,
-      society,
-      acad_prog,
-      acad_prog_trk,
-      gender,
-      urim_flg,
-      age
-    ) |>
-    distinct()
-
-  student <- tbl_insert(student, conn, "student", commit = F)
-
-  # Add the new student ID to the data
-  data <- data |>
-    left_join(
-      student |> select(learner_anon_id, student_id = id),
-      by = "learner_anon_id"
-    )
-
-  # --- Insert evaluator data
-  #  Given their title can change over time, the evaluator_id is NOT unique
-  evaluator <- data |>
-    select(
-      original_evaluator_id,
-      evaluator,
-      acad_title
-    ) |>
-    distinct()
-
-  evaluator <- tbl_insert(evaluator, conn, "evaluator", commit = F)
-
-  # Add the new evaluator ID to the data
-  data <- data |>
-    left_join(
-      evaluator |> select(original_evaluator_id, acad_title, evaluator_id = id),
-      by = c("original_evaluator_id", "acad_title")
-    )
-
-  # --- Insert clerkship data
-  clerkship <- data |>
-    select(
-      clerkship,
-      location
-    ) |>
-    distinct()
-
-  clerkship <- tbl_insert(clerkship, conn, "clerkship", commit = F)
-
-  # Add the new clerkship ID to the data
-  data <- data |>
-    left_join(
-      clerkship |> select(clerkship, clerkship_id = id),
-      by = c("clerkship")
-    )
-
-  # --- Insert rotation data
-  rotation <- data |>
-    select(
-      student_id,
-      clerkship_id,
-      rotation_date,
-      first_nbme_score,
-    ) |>
-    distinct() |>
-    mutate(rotation_date = format(as.Date(rotation_date, tryFormats = c("%Y-%m-%d", "%m/%d/%Y")), "%Y-%m-%d"))
-
-  check <- rotation |> group_by(student_id, clerkship_id) |> filter(n() > 1)
-  if (nrow(check) > 0) {
-    head(check)
-    stop("Rotations are not unique")
-  }
-
-  rotation <- tbl_insert(rotation, conn, "rotation", commit = F)
-
-  # Add the new rotation ID to the data
-  data <- data |>
-    left_join(
-      rotation |> select(student_id, clerkship_id, rotation_id = id),
-      by = c("student_id", "clerkship_id")
-    )
-
-  # --- Insert evaluation data
-  evaluation <- data |>
-    group_by(
-      rotation_id,
-      evaluator_id,
-      summary_flg,
-      acad_yr
-    ) |>
-    mutate(
-      complete = case_when(
-        summary_flg[1] == "Y" & n() > 3 ~ 1,
-        summary_flg[1] == "N" & n() > 2 ~ 1,
-        TRUE ~ 0
-      )
-    ) |>
-    ungroup() |>
-    select(rotation_id, evaluator_id, summary_flg, acad_yr, complete) |>
-    distinct() |>
-    mutate(summary_flg = ifelse(summary_flg == "Y", 1, 0))
-
-  check <- evaluation |>
-    group_by(rotation_id, evaluator_id, summary_flg) |>
-    filter(n() > 1)
-  if (nrow(check) > 0) {
-    head(check)
-    stop("Evaluations are not unique")
-  }
-
-  evaluation <- tbl_insert(evaluation, conn, "evaluation", commit = F)
-
-  # Add the new evaluation ID to the data
-  data <- data |>
-    left_join(
-      evaluation |>
-        select(rotation_id, evaluator_id, evaluation_id = id, summary_flg) |>
-        mutate(summary_flg = ifelse(summary_flg == 1, "Y", "N")),
-      by = c("rotation_id", "evaluator_id", "summary_flg")
-    )
-
-  # --- Insert question data
-  question <- data |>
-    select(
-      question
-    ) |>
-    distinct()
-
-  question <- tbl_insert(question, conn, "question", commit = F)
-
-  # Add the new question ID to the data
-  data <- data |>
-    left_join(
-      question |> select(question, question_id = id),
-      by = c("question")
-    )
-
-  # --- Insert answer data
-  answer <- data |>
-    select(
-      question_id,
-      evaluation_id,
-      submission_date,
-      if (redactedOnly) {
-        NULL
-      } else {
-        "answer_txt"
-      },
-      answer_txt_redacted,
-      rowid
-    ) |>
-    distinct()
-
-  answer <- tbl_insert(answer, conn, "answer", commit = F)
-
-  # --- SANITY CHECK
-
-  # Rejoin all data
-  check <- answer |>
-    left_join(question, by = c("question_id" = "id")) |>
-    left_join(evaluation, by = c("evaluation_id" = "id")) |>
-    left_join(rotation, by = c("rotation_id" = "id")) |>
-    left_join(evaluator, by = c("evaluator_id" = "id")) |>
-    left_join(clerkship, by = c("clerkship_id" = "id")) |>
-    left_join(student, by = c("student_id" = "id")) |>
-    mutate(summary_flg = ifelse(summary_flg == 1, "Y", "N"))
-
-  # Get the same columns as the original
-  colIdx <- sapply(
-    colnames(combined_data),
-    function(x) {
-      which(x == colnames(check))
-    },
-    USE.NAMES = F
-  ) |>
-    unlist()
-
-  check <- check[, colIdx] |> arrange(rowid)
-
-  # Check number of rows
-  if (nrow(check) != nrow(combined_data)) {
-    stop(
-      "Something went wrong and the processed data ",
-      "does not have the same number of rows as the original"
-    )
-  }
-
-  # rotation_date is reformatted to "%Y-%m-%d" when inserted into the
-  # rotation table, so normalize it the same way before comparing
-  combined_data_check <- combined_data |>
-    mutate(
-      rotation_date = format(
-        as.Date(rotation_date, tryFormats = c("%Y-%m-%d", "%m/%d/%Y")),
-        "%Y-%m-%d"
-      )
-    )
-
-  #Check if data matches
-  if (!all(check == combined_data_check, na.rm = T)) {
-    stop(
-      "Something went wrong and the processed data does not match the original"
-    )
-  }
-
-  if (redactedOnly) {
-    check <- check |> select(-answer_txt)
-  }
-
-  missingVals <- check[!complete.cases(check), ]
-
-  if (nrow(missingVals) > 0) {
-    warning(
-      "The following rowid have missing values: ",
-      paste(missingVals$rowid, collapse = ", ")
-    )
-  }
-
-  dbFinish(conn)
+  dbImportEvaluations(
+    dbPath,
+    combined_data,
+    extract_date = extract_date,
+    redacted_only = redactedOnly,
+    backup = FALSE,
+    verbose = FALSE,
+    ...
+  )
 
   return(T)
 }
@@ -1613,7 +1391,7 @@ dbCompReanchorApply <- function(
   # span nests (or is nested by) another competency's existing quote is a
   # legitimate rule-2 conflict, and llm_comp_reanchor_run() re-checks
   # dbCompExtractionCheckConflicts() afterwards and routes such reviews to the
-  # resolve step (statusCode 6).
+  # resolve step (statusCode -313).
   tgt$new_start <- NA_integer_
   tgt$new_end <- NA_integer_
   tgt$new_text <- NA_character_
@@ -1719,7 +1497,7 @@ dbRowsMissing <- function(data, conn, table) {
 #' @param targetDbPath Path to the target NARRATE database to merge into (modified in place)
 #' @param review_ids Integer vector of review_assignment IDs (from the local db) to merge
 #' @param statusCodes review_assignment statusCode values considered "completed"
-#'   (default \code{c(2, -1, 5)}: completed, completed with flag, batch scoring complete)
+#'   (default: completed and completed with flag, see ra_status)
 #' @param show_warnings (Default = TRUE) Emit a \code{warning()} for review_ids
 #'   that are skipped because they don't exist locally, aren't completed, or
 #'   already exist in the target
@@ -1737,7 +1515,7 @@ dbMergeReviews <- function(
   localDbPath,
   targetDbPath,
   review_ids,
-  statusCodes = c(2, -1, 5),
+  statusCodes = ra_status[c("completed", "flagged")],
   show_warnings = TRUE
 ) {
   localConn <- dbGetConn(localDbPath)

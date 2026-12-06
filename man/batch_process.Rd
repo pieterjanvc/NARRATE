@@ -12,12 +12,11 @@ batch_process(batch_id, conn)
 \item{conn}{DB connection}
 }
 \value{
-The step ("extract", "resolve" or "score") invisibly after
+The step ("extract", "resolve", "score" or "reanchor") invisibly after
 processing, or NA if the step can't be determined (nothing processed)
 }
 \description{
 Works out the batch's step with db_batch_step() and hands it to
-batch_extract_process(), batch_resolve_process() or batch_score_process().
-Re-anchor batches are not covered (their submitted status 8 is not
-recognised); use batch_reanchor_process() for those.
+batch_extract_process(), batch_resolve_process(), batch_score_process() or
+batch_reanchor_process().
 }

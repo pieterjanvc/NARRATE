@@ -8,7 +8,7 @@ dbMergeReviews(
   localDbPath,
   targetDbPath,
   review_ids,
-  statusCodes = c(2, -1, 5),
+  statusCodes = ra_status[c("completed", "flagged")],
   show_warnings = TRUE
 )
 }
@@ -20,7 +20,7 @@ dbMergeReviews(
 \item{review_ids}{Integer vector of review_assignment IDs (from the local db) to merge}
 
 \item{statusCodes}{review_assignment statusCode values considered "completed"
-(default \code{c(2, -1, 5)}: completed, completed with flag, batch scoring complete)}
+(default: completed and completed with flag, see ra_status)}
 
 \item{show_warnings}{(Default = TRUE) Emit a \code{warning()} for review_ids
 that are skipped because they don't exist locally, aren't completed, or
